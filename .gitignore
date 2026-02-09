@@ -1,21 +1,40 @@
 # Binaries
+mailo.exe
+mailo
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
-mailo
+
+# Database
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# App data
+/data/
+/logs/
+*.log
+
+# Environment
+.env
+.env.local
 
 # Build output
-/build/
+/tmp/
 /dist/
+/build/
 
-# Test binary
-*.test
+# Dependencies
+vendor/
+node_modules/
 
-# Go workspace
-go.work
-go.work.sum
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
 
 # IDE
 .idea/
@@ -24,21 +43,19 @@ go.work.sum
 *.swo
 *~
 
-# OS files
-.DS_Store
-Thumbs.db
-desktop.ini
+# Debug
+__debug_bin*
 
-# App data (local dev)
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
-mailo_data/
+# Secrets
+*.pem
+*.key
 
-# Environment
-.env
-.env.local
+# Test binary
+*.test
+
+# Go workspace
+go.work
+go.work.sum
 
 # Installer output
 *.nsi.log

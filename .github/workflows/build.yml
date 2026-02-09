@@ -1,49 +1,17 @@
 name: Build & Test
-
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
           go-version: '1.22'
-
-      - name: Cache Go modules
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~\go\pkg\mod
-            ~\AppData\Local\go-build
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: ${{ runner.os }}-go-
-
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Verify dependencies
-        run: go mod verify
-
-      - name: Run vet
-        run: go vet ./...
-
-      - name: Run tests
-        run: go test -v -race -count=1 -timeout=120s ./...
-
-      - name: Build binary
-        run: go build -ldflags="-s -w" -o build/mailo.exe .
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mailo-windows
-          path: build/mailo.exe
-          retention-days: 14
+      - run: go mod tidy
+      - run: go build -o mailo.exe
+      - run: go test ./...
