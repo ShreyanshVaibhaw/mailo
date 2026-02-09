@@ -1,0 +1,44 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+mailo
+
+# Build output
+/build/
+/dist/
+
+# Test binary
+*.test
+
+# Go workspace
+go.work
+go.work.sum
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# App data (local dev)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+mailo_data/
+
+# Environment
+.env
+.env.local
+
+# Installer output
+*.nsi.log
