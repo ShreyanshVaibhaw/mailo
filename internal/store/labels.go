@@ -15,21 +15,6 @@ type Label struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// ContactGroup represents a group of email contacts.
-type ContactGroup struct {
-	ID        int              `json:"id"`
-	Name      string           `json:"name"`
-	Color     string           `json:"color"`
-	Members   []ContactMember  `json:"members,omitempty"`
-	CreatedAt time.Time        `json:"created_at"`
-}
-
-// ContactMember is a member of a contact group.
-type ContactMember struct {
-	Email string `json:"email"`
-	Name  string `json:"name"`
-}
-
 // CreateLabel creates a new label.
 func (db *DB) CreateLabel(name, color string) (*Label, error) {
 	var maxOrder int
@@ -126,80 +111,4 @@ func (db *DB) GetMessageLabels(messageID int64) ([]Label, error) {
 		labels = append(labels, l)
 	}
 	return labels, rows.Err()
-}
-
-// CreateContactGroup creates a new contact group.
-func (db *DB) CreateContactGroup(name, color string) (*ContactGroup, error) {
-	res, err := db.conn.Exec(
-		"INSERT INTO contact_groups (name, color) VALUES (?, ?)", name, color)
-	if err != nil {
-		return nil, fmt.Errorf("creating contact group: %w", err)
-	}
-	id, _ := res.LastInsertId()
-	return &ContactGroup{ID: int(id), Name: name, Color: color}, nil
-}
-
-// ListContactGroups returns all contact groups with members.
-func (db *DB) ListContactGroups() ([]ContactGroup, error) {
-	rows, err := db.conn.Query(
-		"SELECT id, name, color, created_at FROM contact_groups ORDER BY name")
-	if err != nil {
-		return nil, fmt.Errorf("listing contact groups: %w", err)
-	}
-	defer rows.Close()
-
-	var groups []ContactGroup
-	for rows.Next() {
-		var g ContactGroup
-		if err := rows.Scan(&g.ID, &g.Name, &g.Color, &g.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scanning group: %w", err)
-		}
-
-		// Load members
-		memberRows, err := db.conn.Query(
-			"SELECT email, name FROM contact_group_members WHERE group_id = ? ORDER BY name, email", g.ID)
-		if err != nil {
-			return nil, fmt.Errorf("loading group members: %w", err)
-		}
-		for memberRows.Next() {
-			var m ContactMember
-			if err := memberRows.Scan(&m.Email, &m.Name); err != nil {
-				memberRows.Close()
-				return nil, fmt.Errorf("scanning member: %w", err)
-			}
-			g.Members = append(g.Members, m)
-		}
-		memberRows.Close()
-
-		groups = append(groups, g)
-	}
-	return groups, rows.Err()
-}
-
-// UpdateContactGroup updates a contact group.
-func (db *DB) UpdateContactGroup(id int, name, color string) error {
-	_, err := db.conn.Exec("UPDATE contact_groups SET name = ?, color = ? WHERE id = ?", name, color, id)
-	return err
-}
-
-// DeleteContactGroup removes a contact group and its members.
-func (db *DB) DeleteContactGroup(id int) error {
-	_, err := db.conn.Exec("DELETE FROM contact_groups WHERE id = ?", id)
-	return err
-}
-
-// AddGroupMember adds a member to a contact group.
-func (db *DB) AddGroupMember(groupID int, email, name string) error {
-	_, err := db.conn.Exec(
-		"INSERT OR REPLACE INTO contact_group_members (group_id, email, name) VALUES (?, ?, ?)",
-		groupID, email, name)
-	return err
-}
-
-// RemoveGroupMember removes a member from a contact group.
-func (db *DB) RemoveGroupMember(groupID int, email string) error {
-	_, err := db.conn.Exec(
-		"DELETE FROM contact_group_members WHERE group_id = ? AND email = ?",
-		groupID, email)
-	return err
 }

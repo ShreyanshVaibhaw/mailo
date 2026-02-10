@@ -8,16 +8,15 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/user/mailo/internal/config"
-	"github.com/user/mailo/internal/crypto"
-	"github.com/user/mailo/internal/mail"
-	"github.com/user/mailo/internal/server"
-	"github.com/user/mailo/internal/store"
+	webview2 "github.com/jchv/go-webview2"
+
+	"mailo/internal/crypto"
+	"mailo/internal/server"
+	"mailo/internal/store"
 )
 
 //go:embed ui/*
@@ -26,123 +25,93 @@ var uiAssets embed.FS
 func main() {
 	log.SetFlags(log.Ltime | log.Lshortfile)
 
-	// Load config
-	cfg, err := config.Load()
-	if err != nil {
-		log.Printf("Warning: using default config: %v", err)
-		cfg = config.DefaultConfig()
-	}
-
-	// Open database
-	dataDir, err := config.DataDir()
-	if err != nil {
-		log.Fatalf("Failed to determine data directory: %v", err)
-	}
-
+	// Open database at %APPDATA%/Mailo/vault.db
+	dataDir := appDataDir()
 	db, err := store.Open(dataDir)
 	if err != nil {
 		log.Fatalf("Failed to open database: %v", err)
 	}
 	defer db.Close()
 
-	// Initialize crypto
+	// Initialize crypto vault
 	vault := crypto.NewVault()
-	keyring := crypto.NewKeyring(vault)
-
-	// Initialize mail
-	pool := mail.NewPool(mail.DefaultPoolConfig())
-	defer pool.Close()
-
-	imapClient := mail.NewIMAPClient(pool, db)
-	smtpClient := mail.NewSMTPClient()
 
 	// Build the app
 	app := &server.App{
 		DB:       db,
 		Vault:    vault,
-		Keyring:  keyring,
-		Config:   cfg,
-		IMAP:     imapClient,
-		SMTP:     smtpClient,
-		Pool:     pool,
 		UIAssets: uiAssets,
 	}
 
-	// Find available port
+	// Bind to a random available port on localhost
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		log.Fatalf("Failed to bind port: %v", err)
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
-	listener.Close()
-
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	url := fmt.Sprintf("http://%s", addr)
 
 	// Create HTTP server
 	router := server.NewRouter(app)
 	srv := &http.Server{
-		Addr:         addr,
 		Handler:      router,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 60 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
 
-	// Start HTTP server
+	// Start HTTP server on the listener
 	go func() {
 		log.Printf("Starting server on %s", addr)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Server error: %v", err)
 		}
 	}()
 
 	// Give the server a moment to start
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 
-	// Check if we should use webview or just serve
+	// Headless mode for testing
 	if os.Getenv("MAILO_HEADLESS") == "1" {
 		log.Printf("Headless mode: open %s in your browser", url)
-		// Wait for signal
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 	} else {
-		// Try to open with webview, fall back to browser
-		if err := openWebView(url); err != nil {
-			log.Printf("WebView not available, opening browser: %v", err)
-			openBrowser(url)
-
-			// Wait for signal
-			sigCh := make(chan os.Signal, 1)
-			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-			<-sigCh
+		// Create native WebView2 window
+		w := webview2.New(false)
+		if w == nil {
+			log.Fatal("Failed to create WebView2 window (is WebView2 runtime installed?)")
 		}
+		defer w.Destroy()
+
+		w.SetTitle("Mailo")
+		w.SetSize(1200, 800, webview2.HintNone)
+		w.Navigate(url)
+		w.Run()
 	}
 
 	// Graceful shutdown
 	log.Println("Shutting down...")
 	vault.Lock()
-	keyring.Clear()
-	pool.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	srv.Shutdown(ctx)
 }
 
-// openWebView tries to open a WebView2 window.
-// Returns an error if WebView2 is not available.
-func openWebView(url string) error {
-	// WebView2 integration — using system browser as fallback.
-	// For full native window, build with webview_go tag:
-	//   go build -tags webview
-	// Otherwise, falls back to system browser.
-	return fmt.Errorf("webview not compiled (build with -tags webview for native window)")
-}
-
-// openBrowser opens the default system browser.
-func openBrowser(url string) {
-	cmd := exec.Command("cmd", "/c", "start", url)
-	cmd.Start()
+// appDataDir returns %APPDATA%/Mailo, creating it if needed.
+func appDataDir() string {
+	appData := os.Getenv("APPDATA")
+	if appData == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			log.Fatalf("Cannot determine home directory: %v", err)
+		}
+		appData = home + "\\AppData\\Roaming"
+	}
+	dir := appData + "\\Mailo"
+	os.MkdirAll(dir, 0700)
+	return dir
 }

@@ -1,19 +1,17 @@
 package crypto
 
 import (
-	"encoding/base64"
 	"fmt"
 	"sync"
 )
 
 // Keyring stores encrypted credentials in memory.
-// Credentials are encrypted with the vault's master key
+// Credentials are encrypted with the vault's DEK (data encryption key)
 // and only decrypted on demand.
 type Keyring struct {
 	mu    sync.RWMutex
 	vault *Vault
-	// In-memory cache of encrypted credentials (account ID -> encrypted bytes)
-	store map[string][]byte
+	store map[string][]byte // account ID -> encrypted bytes
 }
 
 // Credential holds IMAP/SMTP login details.
@@ -34,13 +32,14 @@ func (k *Keyring) Store(accountID string, cred *Credential) ([]byte, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	masterKey, err := k.vault.MasterKey()
+	dek, err := k.vault.DEK()
 	if err != nil {
-		return nil, fmt.Errorf("getting master key: %w", err)
+		return nil, fmt.Errorf("getting DEK: %w", err)
 	}
+	defer wipe(dek)
 
 	plaintext := cred.Username + "\x00" + cred.Password
-	encrypted, err := Encrypt([]byte(plaintext), masterKey)
+	encrypted, err := Encrypt([]byte(plaintext), dek)
 	if err != nil {
 		return nil, fmt.Errorf("encrypting credential: %w", err)
 	}
@@ -56,16 +55,6 @@ func (k *Keyring) Load(accountID string, encrypted []byte) {
 	k.store[accountID] = encrypted
 }
 
-// LoadBase64 loads a base64-encoded encrypted credential.
-func (k *Keyring) LoadBase64(accountID string, encoded string) error {
-	data, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return fmt.Errorf("decoding credential: %w", err)
-	}
-	k.Load(accountID, data)
-	return nil
-}
-
 // Retrieve decrypts and returns the credential for the given account ID.
 func (k *Keyring) Retrieve(accountID string) (*Credential, error) {
 	k.mu.RLock()
@@ -76,17 +65,17 @@ func (k *Keyring) Retrieve(accountID string) (*Credential, error) {
 		return nil, fmt.Errorf("no credential found for account %s", accountID)
 	}
 
-	masterKey, err := k.vault.MasterKey()
+	dek, err := k.vault.DEK()
 	if err != nil {
-		return nil, fmt.Errorf("getting master key: %w", err)
+		return nil, fmt.Errorf("getting DEK: %w", err)
 	}
+	defer wipe(dek)
 
-	plaintext, err := DecryptString(encrypted, masterKey)
+	plaintext, err := DecryptString(encrypted, dek)
 	if err != nil {
 		return nil, fmt.Errorf("decrypting credential: %w", err)
 	}
 
-	// Split on null byte separator
 	for i := 0; i < len(plaintext); i++ {
 		if plaintext[i] == 0 {
 			return &Credential{
@@ -112,10 +101,7 @@ func (k *Keyring) Clear() {
 	defer k.mu.Unlock()
 
 	for id, data := range k.store {
-		for i := range data {
-			data[i] = 0
-		}
+		wipe(data)
 		delete(k.store, id)
-		_ = id
 	}
 }

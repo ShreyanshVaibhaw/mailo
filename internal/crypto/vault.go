@@ -3,7 +3,6 @@ package crypto
 import (
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"sync"
@@ -11,7 +10,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// Argon2id parameters — tuned for low-memory environments
+// Argon2id parameters
 const (
 	argonTime    = 3
 	argonMemory  = 64 * 1024 // 64 MB
@@ -21,174 +20,169 @@ const (
 )
 
 var (
-	ErrVaultLocked    = errors.New("vault is locked")
+	ErrVaultLocked     = errors.New("vault is locked")
 	ErrInvalidPassword = errors.New("invalid password")
-	ErrVaultExists     = errors.New("vault already initialized")
-	ErrVaultNotFound   = errors.New("vault not initialized")
 )
 
-// Vault manages the app-level password and master encryption key.
-// The master key is derived from the user's password via Argon2id,
-// then used for all AES-256-GCM operations.
+// Vault manages the KEK/DEK encryption model.
+//
+// Password -> Argon2id -> KEK (key encryption key)
+// KEK encrypts/decrypts the DEK (data encryption key)
+// DEK is used for all AES-256-GCM operations on data
 type Vault struct {
-	mu        sync.RWMutex
-	masterKey []byte // cleared on lock
-	locked    bool
-}
-
-// VaultData is persisted to SQLite — it stores the password hash
-// so we can verify unlock attempts without storing the master key.
-type VaultData struct {
-	Salt       string `json:"salt"`        // base64-encoded salt
-	KeyHash    string `json:"key_hash"`    // base64(argon2id(password, salt2))
-	VerifySalt string `json:"verify_salt"` // separate salt for verification hash
+	mu  sync.RWMutex
+	dek []byte // in-memory DEK, cleared on lock
 }
 
 func NewVault() *Vault {
-	return &Vault{locked: true}
+	return &Vault{}
 }
 
-// Initialize creates a new vault with the given password.
-// Returns VaultData to be persisted and the derived master key.
-func (v *Vault) Initialize(password string) (*VaultData, error) {
+// Setup creates a new vault: generates a random DEK, derives KEK from
+// password, encrypts the DEK with the KEK, and returns the encrypted
+// DEK blob + salt for persistence.
+func (v *Vault) Setup(password string) (salt, encryptedDEK []byte, err error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	// Generate salt for key derivation
-	salt := make([]byte, saltLen)
+	// Generate salt for Argon2id
+	salt = make([]byte, saltLen)
 	if _, err := rand.Read(salt); err != nil {
-		return nil, fmt.Errorf("generating salt: %w", err)
+		return nil, nil, fmt.Errorf("generating salt: %w", err)
 	}
 
-	// Derive master key
-	masterKey := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	// Derive KEK from password
+	kek := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	defer wipe(kek)
 
-	// Generate separate salt for verification hash
-	verifySalt := make([]byte, saltLen)
-	if _, err := rand.Read(verifySalt); err != nil {
-		return nil, fmt.Errorf("generating verify salt: %w", err)
+	// Generate random DEK
+	dek := make([]byte, 32)
+	if _, err := rand.Read(dek); err != nil {
+		return nil, nil, fmt.Errorf("generating DEK: %w", err)
 	}
 
-	// Create verification hash (hash of the master key with a different salt)
-	keyHash := argon2.IDKey(masterKey, verifySalt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	// Encrypt DEK with KEK
+	encryptedDEK, err = Encrypt(dek, kek)
+	if err != nil {
+		wipe(dek)
+		return nil, nil, fmt.Errorf("encrypting DEK: %w", err)
+	}
 
-	v.masterKey = masterKey
-	v.locked = false
+	// Keep DEK in memory
+	v.dek = dek
 
-	return &VaultData{
-		Salt:       base64.StdEncoding.EncodeToString(salt),
-		KeyHash:    base64.StdEncoding.EncodeToString(keyHash),
-		VerifySalt: base64.StdEncoding.EncodeToString(verifySalt),
-	}, nil
+	return salt, encryptedDEK, nil
 }
 
-// Unlock verifies the password and unlocks the vault.
-func (v *Vault) Unlock(password string, data *VaultData) error {
+// Unlock derives the KEK from the password and decrypts the stored DEK.
+func (v *Vault) Unlock(password string, salt, encryptedDEK []byte) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	salt, err := base64.StdEncoding.DecodeString(data.Salt)
+	// Derive KEK from password
+	kek := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	defer wipe(kek)
+
+	// Decrypt DEK with KEK
+	dek, err := Decrypt(encryptedDEK, kek)
 	if err != nil {
-		return fmt.Errorf("decoding salt: %w", err)
-	}
-
-	verifySalt, err := base64.StdEncoding.DecodeString(data.VerifySalt)
-	if err != nil {
-		return fmt.Errorf("decoding verify salt: %w", err)
-	}
-
-	storedHash, err := base64.StdEncoding.DecodeString(data.KeyHash)
-	if err != nil {
-		return fmt.Errorf("decoding key hash: %w", err)
-	}
-
-	// Derive master key from password
-	masterKey := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
-
-	// Verify by hashing the derived key with the verify salt
-	keyHash := argon2.IDKey(masterKey, verifySalt, argonTime, argonMemory, argonThreads, argonKeyLen)
-
-	if subtle.ConstantTimeCompare(keyHash, storedHash) != 1 {
 		return ErrInvalidPassword
 	}
 
-	v.masterKey = masterKey
-	v.locked = false
+	if len(dek) != 32 {
+		wipe(dek)
+		return ErrInvalidPassword
+	}
+
+	v.dek = dek
 	return nil
 }
 
-// Lock wipes the master key from memory and locks the vault.
+// Lock wipes the DEK from memory.
 func (v *Vault) Lock() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	if v.masterKey != nil {
-		for i := range v.masterKey {
-			v.masterKey[i] = 0
-		}
-		v.masterKey = nil
-	}
-	v.locked = true
-}
-
-// MasterKey returns the current master key. Returns error if locked.
-func (v *Vault) MasterKey() ([]byte, error) {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-
-	if v.locked || v.masterKey == nil {
-		return nil, ErrVaultLocked
-	}
-
-	key := make([]byte, len(v.masterKey))
-	copy(key, v.masterKey)
-	return key, nil
+	wipe(v.dek)
+	v.dek = nil
 }
 
 // IsLocked returns whether the vault is currently locked.
 func (v *Vault) IsLocked() bool {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	return v.locked
+	return v.dek == nil
 }
 
-// ChangePassword re-encrypts the vault with a new password.
-// The vault must be unlocked first.
-func (v *Vault) ChangePassword(newPassword string) (*VaultData, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+// DEK returns a copy of the data encryption key. Returns error if locked.
+func (v *Vault) DEK() ([]byte, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 
-	if v.locked {
+	if v.dek == nil {
 		return nil, ErrVaultLocked
 	}
 
+	key := make([]byte, len(v.dek))
+	copy(key, v.dek)
+	return key, nil
+}
+
+// ChangePassword re-encrypts the DEK with a new KEK derived from the new password.
+// The vault must be unlocked.
+func (v *Vault) ChangePassword(newPassword string) (salt, encryptedDEK []byte, err error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if v.dek == nil {
+		return nil, nil, ErrVaultLocked
+	}
+
 	// Generate new salt
-	salt := make([]byte, saltLen)
+	salt = make([]byte, saltLen)
 	if _, err := rand.Read(salt); err != nil {
-		return nil, fmt.Errorf("generating salt: %w", err)
+		return nil, nil, fmt.Errorf("generating salt: %w", err)
 	}
 
-	// Derive new master key
-	newMasterKey := argon2.IDKey([]byte(newPassword), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	// Derive new KEK
+	kek := argon2.IDKey([]byte(newPassword), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	defer wipe(kek)
 
-	// Generate new verification salt and hash
-	verifySalt := make([]byte, saltLen)
-	if _, err := rand.Read(verifySalt); err != nil {
-		return nil, fmt.Errorf("generating verify salt: %w", err)
+	// Encrypt existing DEK with new KEK
+	encryptedDEK, err = Encrypt(v.dek, kek)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encrypting DEK: %w", err)
 	}
 
-	keyHash := argon2.IDKey(newMasterKey, verifySalt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	return salt, encryptedDEK, nil
+}
 
-	// Wipe old key
-	for i := range v.masterKey {
-		v.masterKey[i] = 0
+// VerifyPassword checks if the password can derive the correct KEK to decrypt the DEK.
+func (v *Vault) VerifyPassword(password string, salt, encryptedDEK []byte) bool {
+	kek := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	defer wipe(kek)
+
+	dek, err := Decrypt(encryptedDEK, kek)
+	if err != nil {
+		return false
 	}
 
-	v.masterKey = newMasterKey
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 
-	return &VaultData{
-		Salt:       base64.StdEncoding.EncodeToString(salt),
-		KeyHash:    base64.StdEncoding.EncodeToString(keyHash),
-		VerifySalt: base64.StdEncoding.EncodeToString(verifySalt),
-	}, nil
+	if v.dek == nil {
+		wipe(dek)
+		return len(dek) == 32
+	}
+
+	match := subtle.ConstantTimeCompare(dek, v.dek) == 1
+	wipe(dek)
+	return match
+}
+
+// wipe zeroes out a byte slice.
+func wipe(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
 }

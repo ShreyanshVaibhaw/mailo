@@ -14,16 +14,15 @@ type DB struct {
 	conn *sql.DB
 }
 
-// Open creates or opens the SQLite database.
+// Open creates or opens the SQLite database at vault.db in the given directory.
 func Open(dataDir string) (*DB, error) {
-	dbPath := filepath.Join(dataDir, "mailo.db")
+	dbPath := filepath.Join(dataDir, "vault.db")
 
-	// Ensure directory exists
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, fmt.Errorf("creating data dir: %w", err)
 	}
 
-	conn, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on")
+	conn, err := sql.Open("sqlite", dbPath+"?_busy_timeout=5000&_foreign_keys=on")
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
@@ -33,6 +32,14 @@ func Open(dataDir string) (*DB, error) {
 	conn.SetMaxIdleConns(1)
 
 	db := &DB{conn: conn}
+
+	// Apply PRAGMAs
+	if err := db.applyPragmas(); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("applying pragmas: %w", err)
+	}
+
+	// Run migrations
 	if err := db.migrate(); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("migrating database: %w", err)
@@ -51,6 +58,22 @@ func (db *DB) Conn() *sql.DB {
 	return db.conn
 }
 
+// applyPragmas sets SQLite performance and safety pragmas.
+func (db *DB) applyPragmas() error {
+	pragmas := []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA cache_size=-2000",
+		"PRAGMA foreign_keys=ON",
+	}
+	for _, p := range pragmas {
+		if _, err := db.conn.Exec(p); err != nil {
+			return fmt.Errorf("executing %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
 // migrate runs all schema migrations.
 func (db *DB) migrate() error {
 	migrations := []string{
@@ -58,7 +81,6 @@ func (db *DB) migrate() error {
 		migrationV2FTS,
 	}
 
-	// Create migrations tracking table
 	if _, err := db.conn.Exec(`
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version INTEGER PRIMARY KEY,
@@ -92,17 +114,13 @@ func (db *DB) migrate() error {
 }
 
 const migrationV1 = `
--- Vault stores the encrypted master key data
-CREATE TABLE IF NOT EXISTS vault (
-	id INTEGER PRIMARY KEY CHECK (id = 1),
-	salt TEXT NOT NULL,
-	key_hash TEXT NOT NULL,
-	verify_salt TEXT NOT NULL,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+-- App-wide key-value config
+CREATE TABLE IF NOT EXISTS app_config (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
 );
 
--- Email accounts (IMAP/SMTP credentials stored encrypted)
+-- Email accounts
 CREATE TABLE IF NOT EXISTS accounts (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -111,7 +129,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 	imap_port INTEGER NOT NULL DEFAULT 993,
 	smtp_host TEXT NOT NULL,
 	smtp_port INTEGER NOT NULL DEFAULT 587,
-	credential_data BLOB NOT NULL,
+	encrypted_password BLOB,
 	color TEXT NOT NULL DEFAULT '#4A90D9',
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1,
@@ -120,26 +138,12 @@ CREATE TABLE IF NOT EXISTS accounts (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- Mailbox folders per account
-CREATE TABLE IF NOT EXISTS folders (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-	name TEXT NOT NULL,
-	remote_name TEXT NOT NULL,
-	folder_type TEXT NOT NULL DEFAULT 'custom',
-	uidvalidity INTEGER NOT NULL DEFAULT 0,
-	uidnext INTEGER NOT NULL DEFAULT 0,
-	message_count INTEGER NOT NULL DEFAULT 0,
-	unread_count INTEGER NOT NULL DEFAULT 0,
-	UNIQUE(account_id, remote_name)
-);
-
 -- Email messages
 CREATE TABLE IF NOT EXISTS messages (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-	folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
-	uid INTEGER NOT NULL,
+	folder TEXT NOT NULL DEFAULT 'INBOX',
+	uid INTEGER NOT NULL DEFAULT 0,
 	message_id TEXT,
 	in_reply_to TEXT,
 	subject TEXT NOT NULL DEFAULT '',
@@ -154,37 +158,18 @@ CREATE TABLE IF NOT EXISTS messages (
 	body_html TEXT NOT NULL DEFAULT '',
 	has_attachments INTEGER NOT NULL DEFAULT 0,
 	size INTEGER NOT NULL DEFAULT 0,
-	flags TEXT NOT NULL DEFAULT '[]',
-	seen INTEGER NOT NULL DEFAULT 0,
-	starred INTEGER NOT NULL DEFAULT 0,
-	answered INTEGER NOT NULL DEFAULT 0,
-	deleted INTEGER NOT NULL DEFAULT 0,
-	draft INTEGER NOT NULL DEFAULT 0,
-	raw_header TEXT NOT NULL DEFAULT '',
+	is_read INTEGER NOT NULL DEFAULT 0,
+	is_starred INTEGER NOT NULL DEFAULT 0,
+	is_deleted INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-	UNIQUE(folder_id, uid)
+	UNIQUE(account_id, folder, uid)
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_account ON messages(account_id);
-CREATE INDEX IF NOT EXISTS idx_messages_folder ON messages(folder_id);
+CREATE INDEX IF NOT EXISTS idx_messages_folder ON messages(account_id, folder);
 CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_seen ON messages(seen);
+CREATE INDEX IF NOT EXISTS idx_messages_read ON messages(is_read);
 CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages(message_id);
-CREATE INDEX IF NOT EXISTS idx_messages_in_reply_to ON messages(in_reply_to);
-
--- Attachments
-CREATE TABLE IF NOT EXISTS attachments (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-	filename TEXT NOT NULL,
-	content_type TEXT NOT NULL,
-	size INTEGER NOT NULL DEFAULT 0,
-	content_id TEXT,
-	data BLOB,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);
 
 -- Labels (user-created tags)
 CREATE TABLE IF NOT EXISTS labels (
@@ -202,25 +187,23 @@ CREATE TABLE IF NOT EXISTS message_labels (
 	PRIMARY KEY (message_id, label_id)
 );
 
--- Contact groups
-CREATE TABLE IF NOT EXISTS contact_groups (
+-- Attachments
+CREATE TABLE IF NOT EXISTS attachments (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	name TEXT NOT NULL UNIQUE,
-	color TEXT NOT NULL DEFAULT '#808080',
+	message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+	filename TEXT NOT NULL,
+	content_type TEXT NOT NULL,
+	size INTEGER NOT NULL DEFAULT 0,
+	content_id TEXT,
+	data BLOB,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- Group members
-CREATE TABLE IF NOT EXISTS contact_group_members (
-	group_id INTEGER NOT NULL REFERENCES contact_groups(id) ON DELETE CASCADE,
-	email TEXT NOT NULL,
-	name TEXT NOT NULL DEFAULT '',
-	PRIMARY KEY (group_id, email)
-);
+CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);
 `
 
 const migrationV2FTS = `
--- Full-text search index for messages
+-- Full-text search index
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 	subject,
 	from_name,
@@ -231,7 +214,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 	tokenize='porter unicode61'
 );
 
--- Triggers to keep FTS index in sync
 CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
 	INSERT INTO messages_fts(rowid, subject, from_name, from_address, body_text)
 	VALUES (new.id, new.subject, new.from_name, new.from_address, new.body_text);
@@ -249,3 +231,22 @@ CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
 	VALUES (new.id, new.subject, new.from_name, new.from_address, new.body_text);
 END;
 `
+
+// SetConfig stores a key-value pair in app_config.
+func (db *DB) SetConfig(key, value string) error {
+	_, err := db.conn.Exec(`
+		INSERT INTO app_config (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value)
+	return err
+}
+
+// GetConfig retrieves a value from app_config.
+func (db *DB) GetConfig(key string) (string, error) {
+	var value string
+	err := db.conn.QueryRow("SELECT value FROM app_config WHERE key = ?", key).Scan(&value)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return value, err
+}

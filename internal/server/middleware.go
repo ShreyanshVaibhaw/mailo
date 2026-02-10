@@ -9,10 +9,12 @@ import (
 	"time"
 )
 
+const sessionTimeout = 30 * time.Minute
+
 // Session token management
 var (
-	sessionMu    sync.RWMutex
-	sessionToken string
+	sessionMu     sync.RWMutex
+	sessionToken  string
 	sessionExpiry time.Time
 )
 
@@ -23,15 +25,15 @@ func generateSessionToken() string {
 	return hex.EncodeToString(b)
 }
 
-// setSession stores the current session token.
-func setSession(token string, duration time.Duration) {
+// setSession stores the current session token with a 30-minute timeout.
+func setSession(token string) {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
 	sessionToken = token
-	sessionExpiry = time.Now().Add(duration)
+	sessionExpiry = time.Now().Add(sessionTimeout)
 }
 
-// validateSession checks if the given token is valid.
+// validateSession checks if the given token is valid and not expired.
 func validateSession(token string) bool {
 	sessionMu.RLock()
 	defer sessionMu.RUnlock()
@@ -46,12 +48,12 @@ func clearSession() {
 	sessionExpiry = time.Time{}
 }
 
-// extendSession extends the session expiry.
-func extendSession(duration time.Duration) {
+// extendSession resets the session expiry on activity (30-min inactivity timeout).
+func extendSession() {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
 	if sessionToken != "" {
-		sessionExpiry = time.Now().Add(duration)
+		sessionExpiry = time.Now().Add(sessionTimeout)
 	}
 }
 
@@ -60,7 +62,6 @@ func (app *App) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := r.Header.Get("X-Session-Token")
 		if token == "" {
-			// Also check query parameter (for attachment downloads)
 			token = r.URL.Query().Get("token")
 		}
 
@@ -71,11 +72,8 @@ func (app *App) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Extend session on activity
-		autoLock := app.Config.AutoLockMinutes
-		if autoLock > 0 {
-			extendSession(time.Duration(autoLock) * time.Minute)
-		}
+		// Extend session on activity (30-min inactivity timeout)
+		extendSession()
 
 		next.ServeHTTP(w, r)
 	})

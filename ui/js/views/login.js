@@ -1,94 +1,112 @@
-// Login / unlock / setup view
-const LoginView = {
-    render(container) {
-        const auth = State.get('auth') || {};
+import { checkAuthStatus, setupVault, unlockVault, setToken } from '../api.js';
+import { navigate } from '../app.js';
 
-        container.innerHTML = `
-            <div class="fullscreen">
-                <div class="fullscreen__card">
-                    <div class="fullscreen__logo">
-                        <h1>Mailo</h1>
-                        <p>${auth.initialized ? 'Welcome back' : 'Setup your password'}</p>
-                    </div>
+export async function renderLogin() {
+  const app = document.getElementById('app');
+  let status;
 
-                    <form id="login-form">
-                        <div class="form-group">
-                            <label for="login-password">
-                                ${auth.initialized ? 'Enter your password' : 'Create a password (min 8 characters)'}
-                            </label>
-                            <input type="password" id="login-password" class="input"
-                                   placeholder="${auth.initialized ? 'Password' : 'Choose a strong password'}"
-                                   autofocus autocomplete="current-password" required minlength="8">
-                        </div>
+  try {
+    status = await checkAuthStatus();
+  } catch {
+    status = { initialized: false, locked: true };
+  }
 
-                        ${!auth.initialized ? `
-                            <div class="form-group">
-                                <label for="login-confirm">Confirm password</label>
-                                <input type="password" id="login-confirm" class="input"
-                                       placeholder="Confirm password" required minlength="8">
-                            </div>
-                        ` : ''}
+  const isSetup = !status.initialized;
 
-                        <div id="login-error" class="form-error hidden"></div>
+  app.innerHTML = `
+    <div class="login-container">
+      <div class="login-card">
+        <div class="login-logo">
+          <h1>Mailo</h1>
+          <p class="login-subtitle">${isSetup ? 'Create your app password' : 'Welcome back'}</p>
+        </div>
+        <form id="login-form" class="login-form">
+          <div class="form-group">
+            <label for="password">${isSetup ? 'New Password' : 'Password'}</label>
+            <input
+              type="password"
+              id="password"
+              placeholder="${isSetup ? 'Minimum 8 characters' : 'Enter your password'}"
+              autocomplete="${isSetup ? 'new-password' : 'current-password'}"
+              autofocus
+              required
+            />
+          </div>
+          ${isSetup ? `
+          <div class="form-group">
+            <label for="confirm-password">Confirm Password</label>
+            <input
+              type="password"
+              id="confirm-password"
+              placeholder="Re-enter your password"
+              autocomplete="new-password"
+              required
+            />
+          </div>
+          ` : ''}
+          <button type="submit" class="btn btn-primary btn-full" id="login-submit">
+            ${isSetup ? 'Set Password' : 'Unlock'}
+          </button>
+          <div id="login-error" class="login-error" hidden></div>
+        </form>
+        <p class="login-footer">All data stored locally and encrypted</p>
+      </div>
+    </div>
+  `;
 
-                        <button type="submit" class="btn btn--primary w-full mt-4" id="login-submit">
-                            ${auth.initialized ? 'Unlock' : 'Create Password'}
-                        </button>
-                    </form>
+  const form = document.getElementById('login-form');
+  const errorEl = document.getElementById('login-error');
+  const submitBtn = document.getElementById('login-submit');
 
-                    <p class="text-center text-xs text-muted" style="margin-top: 24px;">
-                        All data stored locally and encrypted
-                    </p>
-                </div>
-            </div>
-        `;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errorEl.hidden = true;
 
-        this._bindEvents(auth);
-    },
+    const password = document.getElementById('password').value;
 
-    _bindEvents(auth) {
-        const form = document.getElementById('login-form');
-        const errorEl = document.getElementById('login-error');
+    submitBtn.disabled = true;
+    submitBtn.textContent = isSetup ? 'Setting up...' : 'Unlocking...';
 
-        form.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            errorEl.classList.add('hidden');
+    if (isSetup) {
+      const confirm = document.getElementById('confirm-password').value;
+      if (password !== confirm) {
+        showError(errorEl, 'Passwords do not match');
+        resetButton(submitBtn, 'Set Password');
+        return;
+      }
+      if (password.length < 8) {
+        showError(errorEl, 'Password must be at least 8 characters');
+        resetButton(submitBtn, 'Set Password');
+        return;
+      }
 
-            const password = document.getElementById('login-password').value;
-            const submit = document.getElementById('login-submit');
-
-            if (!auth.initialized) {
-                const confirm = document.getElementById('login-confirm').value;
-                if (password !== confirm) {
-                    errorEl.textContent = 'Passwords do not match';
-                    errorEl.classList.remove('hidden');
-                    return;
-                }
-            }
-
-            submit.disabled = true;
-            submit.textContent = auth.initialized ? 'Unlocking...' : 'Setting up...';
-
-            try {
-                let result;
-                if (auth.initialized) {
-                    result = await API.unlock(password);
-                } else {
-                    result = await API.setup(password);
-                }
-
-                API.setToken(result.token);
-                State.set('auth', { initialized: true, locked: false });
-
-                // Load initial data
-                await App.loadInitialData();
-                App.navigate('inbox');
-            } catch (err) {
-                errorEl.textContent = err.message;
-                errorEl.classList.remove('hidden');
-                submit.disabled = false;
-                submit.textContent = auth.initialized ? 'Unlock' : 'Create Password';
-            }
-        });
+      try {
+        const result = await setupVault(password);
+        setToken(result.token);
+        navigate('#inbox');
+      } catch (err) {
+        showError(errorEl, err.message);
+        resetButton(submitBtn, 'Set Password');
+      }
+    } else {
+      try {
+        const result = await unlockVault(password);
+        setToken(result.token);
+        navigate('#inbox');
+      } catch (err) {
+        showError(errorEl, err.message);
+        resetButton(submitBtn, 'Unlock');
+      }
     }
-};
+  });
+}
+
+function showError(el, message) {
+  el.textContent = message;
+  el.hidden = false;
+}
+
+function resetButton(btn, text) {
+  btn.disabled = false;
+  btn.textContent = text;
+}
