@@ -9,6 +9,7 @@ import (
 	chiMiddleware "github.com/go-chi/chi/v5/middleware"
 
 	"mailo/internal/crypto"
+	"mailo/internal/mail"
 	"mailo/internal/store"
 )
 
@@ -16,10 +17,13 @@ import (
 type App struct {
 	DB       *store.DB
 	Vault    *crypto.Vault
+	Keyring  *crypto.Keyring
+	Pool     *mail.Pool
 	UIAssets embed.FS
+	DataDir  string
 }
 
-// NewRouter creates the HTTP router with auth-only routes for Phase 1.
+// NewRouter creates the HTTP router with all API routes.
 func NewRouter(app *App) http.Handler {
 	r := chi.NewRouter()
 
@@ -37,7 +41,33 @@ func NewRouter(app *App) http.Handler {
 	r.Group(func(r chi.Router) {
 		r.Use(app.authMiddleware)
 
+		// Auth
 		r.Post("/api/auth/lock", app.handleLock)
+
+		// Accounts
+		r.Get("/api/accounts/detect", app.handleDetectProvider)
+		r.Post("/api/accounts", app.handleCreateAccount)
+		r.Get("/api/accounts", app.handleListAccounts)
+		r.Get("/api/accounts/{id}", app.handleGetAccount)
+		r.Put("/api/accounts/{id}", app.handleUpdateAccount)
+		r.Delete("/api/accounts/{id}", app.handleDeleteAccount)
+
+		// Sync
+		r.Post("/api/sync", app.handleSyncAll)
+		r.Post("/api/sync/{id}", app.handleSyncAccount)
+
+		// Mail
+		r.Get("/api/mail", app.handleListMessages)
+		r.Get("/api/mail/{id}", app.handleGetMessage)
+		r.Put("/api/mail/{id}/read", app.handleMarkRead)
+		r.Put("/api/mail/{id}/star", app.handleMarkStar)
+		r.Delete("/api/mail/{id}", app.handleDeleteMessage)
+		r.Post("/api/mail/send", app.handleSendMessage)
+		r.Post("/api/mail/bulk-delete", app.handleBulkDelete)
+
+		// Attachments
+		r.Get("/api/mail/{id}/attachments", app.handleListAttachments)
+		r.Get("/api/attachments/{id}", app.handleGetAttachment)
 	})
 
 	// Serve embedded UI assets

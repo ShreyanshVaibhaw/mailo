@@ -15,6 +15,7 @@ import (
 	webview2 "github.com/jchv/go-webview2"
 
 	"mailo/internal/crypto"
+	"mailo/internal/mail"
 	"mailo/internal/server"
 	"mailo/internal/store"
 )
@@ -33,14 +34,19 @@ func main() {
 	}
 	defer db.Close()
 
-	// Initialize crypto vault
+	// Initialize crypto vault, keyring, and connection pool
 	vault := crypto.NewVault()
+	keyring := crypto.NewKeyring(vault)
+	pool := mail.NewPool()
 
 	// Build the app
 	app := &server.App{
 		DB:       db,
 		Vault:    vault,
+		Keyring:  keyring,
+		Pool:     pool,
 		UIAssets: uiAssets,
+		DataDir:  dataDir,
 	}
 
 	// Bind to a random available port on localhost
@@ -94,6 +100,8 @@ func main() {
 
 	// Graceful shutdown
 	log.Println("Shutting down...")
+	pool.CloseAll()
+	keyring.Clear()
 	vault.Lock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

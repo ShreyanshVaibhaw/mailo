@@ -106,6 +106,16 @@ func (app *App) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Load all account credentials into keyring
+	accounts, err := app.DB.ListAccounts()
+	if err == nil {
+		for _, acct := range accounts {
+			if acct.EncryptedPassword != nil {
+				app.Keyring.Load(acct.ID, acct.EncryptedPassword)
+			}
+		}
+	}
+
 	// Create session
 	token := generateSessionToken()
 	setSession(token)
@@ -115,8 +125,10 @@ func (app *App) handleUnlock(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleLock locks the vault and clears the session.
+// handleLock locks the vault, clears credentials, closes connections, and clears the session.
 func (app *App) handleLock(w http.ResponseWriter, r *http.Request) {
+	app.Pool.CloseAll()
+	app.Keyring.Clear()
 	app.Vault.Lock()
 	clearSession()
 
