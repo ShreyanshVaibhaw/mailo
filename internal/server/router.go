@@ -68,6 +68,15 @@ func NewRouter(app *App) http.Handler {
 		// Attachments
 		r.Get("/api/mail/{id}/attachments", app.handleListAttachments)
 		r.Get("/api/attachments/{id}", app.handleGetAttachment)
+
+		// Labels
+		r.Get("/api/labels", app.handleListLabels)
+		r.Post("/api/labels", app.handleCreateLabel)
+		r.Delete("/api/labels/{id}", app.handleDeleteLabel)
+
+		// Config
+		r.Get("/api/config/theme", app.handleGetTheme)
+		r.Put("/api/config/theme", app.handleSetTheme)
 	})
 
 	// Serve embedded UI assets
