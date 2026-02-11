@@ -1,49 +1,32 @@
 import {icon} from '../utils/icons.js';
 import {formatFullDate} from '../utils/date.js';
 import {sanitizeHTML,hasRemoteImages,stripRemoteImages} from '../utils/sanitize.js';
-import {markStar,deleteMessage,getAttachmentURL} from '../api.js';
-import {toast} from '../state.js';
+import {markStar,deleteMessage,moveMessage,getAttachmentURL,assignLabels,removeLabelFromMessage} from '../api.js';
+import {getState,toast} from '../state.js';
 const E=s=>s?s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'):'';
-
-export function renderReader(panel,msg){
-const html=msg.body_html||'',hasR=hasRemoteImages(html);
-panel.innerHTML=`<div class="reader-header">
-<div class="reader-subject">${E(msg.subject||'(No subject)')}</div>
-<div class="reader-meta">
-<div class="reader-meta-row"><strong>${E(msg.from_name||msg.from_address)}</strong>${msg.from_name?` <span>&lt;${E(msg.from_address)}&gt;</span>`:''}</div>
-<div class="reader-meta-row"><span>To: ${fmtR(msg.to_list)}</span></div>
-${msg.cc_list&&msg.cc_list.length?`<div class="reader-meta-row"><span>Cc: ${fmtR(msg.cc_list)}</span></div>`:''}
-<div class="reader-meta-row"><span>${formatFullDate(msg.date)}</span></div></div>
-${msg.labels&&msg.labels.length?`<div class="reader-labels">${msg.labels.map(l=>`<span class="reader-label"><span class="color-dot" style="background:${E(l.color)}"></span>${E(l.name)}</span>`).join('')}</div>`:''}</div>
-<div class="reader-actions">
-<button class="btn" id="rr">${icon.reply(14)} Reply</button>
-<button class="btn" id="rra">${icon.replyAll(14)} Reply All</button>
-<button class="btn" id="rf">${icon.forward(14)} Forward</button>
-<button class="btn-icon" id="rs" title="Star">${msg.is_starred?icon.starFilled(16):icon.star(16)}</button>
-<button class="btn-icon" id="rd" title="Delete">${icon.trash(16)}</button></div>
-<div class="reader-body">
-${hasR?`<div class="remote-images-bar" id="rb">${icon.image(14)} Remote images blocked. <button class="btn" id="si">Show</button></div>`:''}
-<div class="reader-body-content" id="rc">${body(msg,false)}</div></div>
-${fmtAtt(msg.attachments)}`;
-if(hasR)panel.querySelector('#si').onclick=()=>{document.getElementById('rc').innerHTML=body(msg,true);document.getElementById('rb').remove()};
-const ev=(id,mode)=>window.dispatchEvent(new CustomEvent('mailo:reply',{detail:{messageId:msg.id,mode}}));
-panel.querySelector('#rr').onclick=()=>ev(msg.id,'reply');
-panel.querySelector('#rra').onclick=()=>ev(msg.id,'reply-all');
-panel.querySelector('#rf').onclick=()=>ev(msg.id,'forward');
-panel.querySelector('#rs').onclick=async()=>{try{await markStar(msg.id,!msg.is_starred);msg.is_starred=!msg.is_starred;panel.querySelector('#rs').innerHTML=msg.is_starred?icon.starFilled(16):icon.star(16)}catch{}};
-panel.querySelector('#rd').onclick=async()=>{try{await deleteMessage(msg.id);toast('Deleted','info');window.dispatchEvent(new CustomEvent('mailo:refresh'));panel.innerHTML=`<div class="reader-empty">${icon.mail(48)}<p>Select a message</p></div>`}catch(e){toast('Delete failed','error')}};
-}
-
-function body(msg,show){
-if(msg.body_html){let h=sanitizeHTML(msg.body_html);if(!show)h=stripRemoteImages(h);return h}
-return `<pre style="white-space:pre-wrap;font-family:inherit">${E(msg.body_text||'')}</pre>`}
-
-function fmtR(list){
-if(!list||!list.length)return '';
-try{const a=typeof list==='string'?JSON.parse(list):list;return a.map(r=>E(typeof r==='string'?r:r.address||r.Address||'')).join(', ')}catch{return E(String(list))}}
-
-function fmtAtt(att){
-if(!att||!att.length)return '';
-return `<div class="reader-attachments"><h3>${icon.attach(14)} ${att.length} Attachment${att.length>1?'s':''}</h3>${att.map(a=>`<a class="attachment-item" href="${getAttachmentURL(a.id)}" download="${E(a.filename)}">${icon.download(14)} <span>${E(a.filename)}</span> <span class="attachment-size">${fmtSz(a.size)}</span></a>`).join('')}</div>`}
-
-function fmtSz(b){if(!b)return '';if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';return(b/1048576).toFixed(1)+' MB'}
+const fS=b=>{if(!b)return'';if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';return(b/1048576).toFixed(1)+' MB'};
+const bd=(m,sh)=>{if(m.body_html){let h=sanitizeHTML(m.body_html);if(!sh)h=stripRemoteImages(h);return h}return`<pre style="white-space:pre-wrap;font-family:inherit">${E(m.body_text||'')}</pre>`};
+const fR=l=>{if(!l||!l.length)return'';try{const a=typeof l==='string'?JSON.parse(l):l;return a.map(r=>E(typeof r==='string'?r:r.address||r.Address||'')).join(', ')}catch{return E(String(l))}};
+export function renderReader(p,m){
+const h=m.body_html||'',hr=hasRemoteImages(h),lb=m.labels||[];
+p.innerHTML=`<div class="reader-header"><div class="reader-subject">${E(m.subject||'(No subject)')}</div><div class="reader-meta"><div class="reader-meta-row"><strong>${E(m.from_name||m.from_address)}</strong>${m.from_name?` &lt;${E(m.from_address)}&gt;`:''}</div><div class="reader-meta-row">To: ${fR(m.to_list)}</div>${m.cc_list&&m.cc_list.length?`<div class="reader-meta-row">Cc: ${fR(m.cc_list)}</div>`:''}<div class="reader-meta-row">${formatFullDate(m.date)}</div></div>${lb.length?`<div class="reader-labels" id="rlb">${lb.map(l=>`<span class="reader-label"><span class="color-dot" style="background:${l.color}"></span>${E(l.name)}</span>`).join('')}</div>`:''}</div><div class="reader-actions"><button class="btn" id="rr">${icon.reply(14)} Reply</button><button class="btn" id="ra2">${icon.replyAll(14)} All</button><button class="btn" id="rf">${icon.forward(14)} Fwd</button><button class="btn" id="ra">${icon.archive(14)} Archive</button><button class="btn-icon" id="rs">${m.is_starred?icon.starFilled(16):icon.star(16)}</button><button class="btn-icon" id="rl">${icon.label(16)}</button><button class="btn-icon" id="rp">${icon.print(16)}</button><button class="btn-icon" id="rd">${icon.trash(16)}</button></div><div class="reader-body">${hr?`<div class="remote-images-bar" id="rb">${icon.image(14)} Remote images blocked <button class="btn" id="si">Show</button></div>`:''}
+<div class="reader-body-content" id="rc">${bd(m,false)}</div></div>${fA(m.attachments)}`;
+if(hr)p.querySelector('#si').onclick=()=>{document.getElementById('rc').innerHTML=bd(m,true);document.getElementById('rb').remove()};
+const ev=mode=>window.dispatchEvent(new CustomEvent('mailo:reply',{detail:{messageId:m.id,mode}}));
+const empty=()=>{p.innerHTML=`<div class="reader-empty">${icon.mail(48)}<p>Select a message</p></div>`};
+p.querySelector('#rr').onclick=()=>ev('reply');p.querySelector('#ra2').onclick=()=>ev('reply-all');p.querySelector('#rf').onclick=()=>ev('forward');
+p.querySelector('#ra').onclick=()=>moveMessage(m.id,'Archive').then(()=>{toast('Archived','info');window.dispatchEvent(new CustomEvent('mailo:refresh'));empty()}).catch(()=>toast('Failed','error'));
+p.querySelector('#rs').onclick=async()=>{try{await markStar(m.id,!m.is_starred);m.is_starred=!m.is_starred;p.querySelector('#rs').innerHTML=m.is_starred?icon.starFilled(16):icon.star(16)}catch{}};
+p.querySelector('#rd').onclick=()=>deleteMessage(m.id).then(()=>{toast('Deleted','info');window.dispatchEvent(new CustomEvent('mailo:refresh'));empty()}).catch(()=>toast('Failed','error'));
+p.querySelector('#rp').onclick=()=>{const w=window.open('');w.document.write(`<html><head><title>${E(m.subject)}</title><style>body{font:14px sans-serif;padding:24px;max-width:800px;margin:auto}</style></head><body><h2>${E(m.subject)}</h2><p>From: ${E(m.from_name||m.from_address)}<br>${formatFullDate(m.date)}</p><hr>${bd(m,true)}</body></html>`);w.document.close();w.print()};
+p.querySelector('#rl').onclick=()=>lpick(p,m)}
+function lpick(p,m){
+const ex=p.querySelector('.label-picker');if(ex){ex.remove();return}
+const{labels}=getState();if(!labels||!labels.length){toast('No labels','info');return}
+const ml=new Set((m.labels||[]).map(l=>l.id)),pk=document.createElement('div');
+pk.className='label-picker';pk.style.cssText='position:absolute;right:0;top:40px;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;padding:8px;min-width:160px;box-shadow:0 4px 12px var(--shadow);z-index:100';
+pk.innerHTML=labels.map(l=>`<label style="display:flex;align-items:center;gap:6px;padding:3px 8px;cursor:pointer;font-size:12px"><input type="checkbox" ${ml.has(l.id)?'checked':''} data-l="${l.id}"/><span class="color-dot" style="background:${l.color}"></span>${E(l.name)}</label>`).join('');
+const ra=p.querySelector('.reader-actions');ra.style.position='relative';ra.appendChild(pk);
+pk.querySelectorAll('input').forEach(cb=>{cb.onchange=async()=>{const lid=+cb.dataset.l;try{if(cb.checked)await assignLabels(m.id,[lid]);else await removeLabelFromMessage(m.id,lid);const{getMessage}=await import('../api.js');const d=await getMessage(m.id);m.labels=d.labels}catch{toast('Failed','error')}}});
+setTimeout(()=>{const cl=e=>{if(!pk.contains(e.target)){pk.remove();document.removeEventListener('click',cl)}};document.addEventListener('click',cl)},0)}
+function fA(a){if(!a||!a.length)return'';return`<div class="reader-attachments"><h3>${a.length} Attachment${a.length>1?'s':''}</h3>${a.map(x=>`<a class="attachment-item" href="${getAttachmentURL(x.id)}" download="${E(x.filename)}">${icon.download(14)} ${E(x.filename)} <span class="attachment-size">${fS(x.size)}</span></a>`).join('')}</div>`}

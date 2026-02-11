@@ -11,7 +11,9 @@ import (
 
 // DB wraps the SQLite connection with mail-specific operations.
 type DB struct {
-	conn *sql.DB
+	conn    *sql.DB
+	Encrypt func([]byte) ([]byte, error) // optional: encrypt body/attachments with DEK
+	Decrypt func([]byte) ([]byte, error) // optional: decrypt body/attachments with DEK
 }
 
 // Open creates or opens the SQLite database at vault.db in the given directory.
@@ -79,6 +81,7 @@ func (db *DB) migrate() error {
 	migrations := []string{
 		migrationV1,
 		migrationV2FTS,
+		migrationV3EncryptedFTS,
 	}
 
 	if _, err := db.conn.Exec(`
@@ -230,6 +233,43 @@ CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
 	INSERT INTO messages_fts(rowid, subject, from_name, from_address, body_text)
 	VALUES (new.id, new.subject, new.from_name, new.from_address, new.body_text);
 END;
+`
+
+const migrationV3EncryptedFTS = `
+-- Rebuild FTS5 without body_text (body is now encrypted BLOB)
+DROP TRIGGER IF EXISTS messages_ai;
+DROP TRIGGER IF EXISTS messages_ad;
+DROP TRIGGER IF EXISTS messages_au;
+DROP TABLE IF EXISTS messages_fts;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+	subject,
+	from_name,
+	from_address,
+	snippet,
+	content=messages,
+	content_rowid=id,
+	tokenize='porter unicode61'
+);
+
+CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
+	INSERT INTO messages_fts(rowid, subject, from_name, from_address, snippet)
+	VALUES (new.id, new.subject, new.from_name, new.from_address, new.snippet);
+END;
+
+CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_address, snippet)
+	VALUES ('delete', old.id, old.subject, old.from_name, old.from_address, old.snippet);
+END;
+
+CREATE TRIGGER messages_au AFTER UPDATE ON messages BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_address, snippet)
+	VALUES ('delete', old.id, old.subject, old.from_name, old.from_address, old.snippet);
+	INSERT INTO messages_fts(rowid, subject, from_name, from_address, snippet)
+	VALUES (new.id, new.subject, new.from_name, new.from_address, new.snippet);
+END;
+
+INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
 `
 
 // SetConfig stores a key-value pair in app_config.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -37,6 +38,19 @@ func (app *App) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("starred") == "true" {
 		starred := true
 		q.Starred = &starred
+	}
+	if r.URL.Query().Get("has_attachments") == "true" {
+		att := true
+		q.HasAttachments = &att
+	}
+	if r.URL.Query().Get("deleted") == "true" {
+		del := true
+		q.Deleted = &del
+	}
+	if since := r.URL.Query().Get("since"); since != "" {
+		if t, err := time.Parse(time.RFC3339, since); err == nil {
+			q.Since = &t
+		}
 	}
 
 	messages, total, err := app.DB.ListMessages(q)
@@ -148,6 +162,44 @@ func (app *App) handleDeleteMessage(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, map[string]string{"status": "deleted"})
 }
 
+func (app *App) handleUndeleteMessage(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid message ID")
+		return
+	}
+
+	if err := app.DB.UndeleteMessage(id); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to restore message")
+		return
+	}
+
+	writeSuccess(w, map[string]string{"status": "restored"})
+}
+
+func (app *App) handleMoveMessage(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid message ID")
+		return
+	}
+
+	var req struct {
+		Folder string `json:"folder"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Folder == "" {
+		writeError(w, http.StatusBadRequest, "folder is required")
+		return
+	}
+
+	if err := app.DB.MoveMessage(id, req.Folder); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to move message")
+		return
+	}
+
+	writeSuccess(w, map[string]string{"status": "moved", "folder": req.Folder})
+}
+
 func (app *App) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs  []int64 `json:"ids"`
@@ -167,6 +219,136 @@ func (app *App) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeSuccess(w, map[string]int{"deleted": len(req.IDs)})
+}
+
+func (app *App) handleBulkRead(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs  []int64 `json:"ids"`
+		Read bool    `json:"read"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := app.DB.BulkMarkRead(req.IDs, req.Read); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update messages")
+		return
+	}
+	writeSuccess(w, map[string]int{"updated": len(req.IDs)})
+}
+
+func (app *App) handleBulkMove(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs    []int64 `json:"ids"`
+		Folder string  `json:"folder"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.Folder == "" {
+		writeError(w, http.StatusBadRequest, "folder is required")
+		return
+	}
+	if err := app.DB.BulkMove(req.IDs, req.Folder); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to move messages")
+		return
+	}
+	writeSuccess(w, map[string]int{"moved": len(req.IDs)})
+}
+
+func (app *App) handleBulkStar(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs     []int64 `json:"ids"`
+		Starred bool    `json:"starred"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := app.DB.BulkStar(req.IDs, req.Starred); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update messages")
+		return
+	}
+	writeSuccess(w, map[string]int{"updated": len(req.IDs)})
+}
+
+func (app *App) handleBulkLabels(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs      []int64 `json:"ids"`
+		LabelIDs []int   `json:"label_ids"`
+		Action   string  `json:"action"` // "add" or "remove"
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	for _, msgID := range req.IDs {
+		for _, lblID := range req.LabelIDs {
+			if req.Action == "remove" {
+				app.DB.RemoveLabelFromMessage(msgID, lblID)
+			} else {
+				app.DB.AddLabelToMessage(msgID, lblID)
+			}
+		}
+	}
+
+	writeSuccess(w, map[string]int{"updated": len(req.IDs)})
+}
+
+func (app *App) handleMarkAllRead(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AccountID string `json:"account_id"`
+		Folder    string `json:"folder"`
+	}
+	json.NewDecoder(r.Body).Decode(&req)
+
+	count, err := app.DB.MarkAllRead(req.AccountID, req.Folder)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to mark all read")
+		return
+	}
+
+	writeSuccess(w, map[string]int64{"updated": count})
+}
+
+func (app *App) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
+	count, err := app.DB.EmptyFolder("", "[Gmail]/Trash")
+	if err != nil {
+		// Try standard folder name
+		count, err = app.DB.EmptyFolder("", "Trash")
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to empty trash")
+		return
+	}
+	writeSuccess(w, map[string]int64{"deleted": count})
+}
+
+func (app *App) handleEmptySpam(w http.ResponseWriter, r *http.Request) {
+	count, err := app.DB.EmptyFolder("", "[Gmail]/Spam")
+	if err != nil {
+		count, err = app.DB.EmptyFolder("", "Spam")
+	}
+	if err != nil {
+		count, err = app.DB.EmptyFolder("", "Junk")
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to empty spam")
+		return
+	}
+	writeSuccess(w, map[string]int64{"deleted": count})
+}
+
+func (app *App) handleGetStats(w http.ResponseWriter, r *http.Request) {
+	unread, _ := app.DB.GetUnreadCount()
+	msgCount, totalSize, _ := app.DB.GetStorageStats()
+	writeSuccess(w, map[string]interface{}{
+		"unread_count":   unread,
+		"message_count":  msgCount,
+		"total_size":     totalSize,
+	})
 }
 
 func (app *App) handleSendMessage(w http.ResponseWriter, r *http.Request) {
@@ -257,12 +439,19 @@ func (app *App) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 	attPath := filepath.Join(app.DataDir, "attachments", fmt.Sprintf("%d", id))
 	data, err := os.ReadFile(attPath)
 	if err != nil {
-		// Fall back to DB blob
 		if att.Data != nil {
 			data = att.Data
 		} else {
 			writeError(w, http.StatusNotFound, "attachment data not found")
 			return
+		}
+	}
+
+	// Decrypt if encrypted
+	if app.DB.Decrypt != nil && len(data) > 0 {
+		dec, err := app.DB.Decrypt(data)
+		if err == nil {
+			data = dec
 		}
 	}
 

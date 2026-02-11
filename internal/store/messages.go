@@ -31,12 +31,29 @@ type Message struct {
 	IsStarred      bool      `json:"is_starred"`
 	IsDeleted      bool      `json:"is_deleted"`
 	CreatedAt      time.Time `json:"created_at"`
-	// Computed fields for display
-	AccountColor string `json:"account_color,omitempty"`
+	AccountColor   string    `json:"account_color,omitempty"`
 }
 
-// InsertMessage inserts a new email message.
+// InsertMessage inserts a new email message. Body fields are encrypted if db.Encrypt is set.
 func (db *DB) InsertMessage(m *Message) (int64, error) {
+	var bodyText, bodyHTML interface{} = m.BodyText, m.BodyHTML
+	if db.Encrypt != nil {
+		if m.BodyText != "" {
+			enc, err := db.Encrypt([]byte(m.BodyText))
+			if err != nil {
+				return 0, fmt.Errorf("encrypting body_text: %w", err)
+			}
+			bodyText = enc
+		}
+		if m.BodyHTML != "" {
+			enc, err := db.Encrypt([]byte(m.BodyHTML))
+			if err != nil {
+				return 0, fmt.Errorf("encrypting body_html: %w", err)
+			}
+			bodyHTML = enc
+		}
+	}
+
 	res, err := db.conn.Exec(`
 		INSERT OR IGNORE INTO messages (
 			account_id, folder, uid, message_id, in_reply_to,
@@ -46,7 +63,7 @@ func (db *DB) InsertMessage(m *Message) (int64, error) {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.AccountID, m.Folder, m.UID, m.MessageID, m.InReplyTo,
 		m.Subject, m.FromName, m.FromAddress, m.ToList, m.CcList, m.BccList,
-		m.Date, m.Snippet, m.BodyText, m.BodyHTML, m.HasAttachments, m.Size,
+		m.Date, m.Snippet, bodyText, bodyHTML, m.HasAttachments, m.Size,
 		m.IsRead, m.IsStarred, m.IsDeleted,
 	)
 	if err != nil {
@@ -57,14 +74,17 @@ func (db *DB) InsertMessage(m *Message) (int64, error) {
 
 // MessageQuery defines parameters for listing messages.
 type MessageQuery struct {
-	AccountID string
-	Folder    string
-	Search    string
-	LabelID   int
-	Unread    *bool
-	Starred   *bool
-	Offset    int
-	Limit     int
+	AccountID      string
+	Folder         string
+	Search         string
+	LabelID        int
+	Unread         *bool
+	Starred        *bool
+	HasAttachments *bool
+	Since          *time.Time
+	Deleted        *bool
+	Offset         int
+	Limit          int
 }
 
 // ListMessages returns messages matching the query.
@@ -90,17 +110,26 @@ func (db *DB) ListMessages(q *MessageQuery) ([]Message, int, error) {
 	if q.Starred != nil && *q.Starred {
 		conditions = append(conditions, "m.is_starred = 1")
 	}
+	if q.HasAttachments != nil && *q.HasAttachments {
+		conditions = append(conditions, "m.has_attachments = 1")
+	}
+	if q.Since != nil {
+		conditions = append(conditions, "m.date >= ?")
+		args = append(args, *q.Since)
+	}
 	if q.LabelID > 0 {
 		conditions = append(conditions, "m.id IN (SELECT message_id FROM message_labels WHERE label_id = ?)")
 		args = append(args, q.LabelID)
 	}
 
-	// Exclude soft-deleted messages by default
-	conditions = append(conditions, "m.is_deleted = 0")
+	if q.Deleted != nil && *q.Deleted {
+		conditions = append(conditions, "m.is_deleted = 1")
+	} else {
+		conditions = append(conditions, "m.is_deleted = 0")
+	}
 
 	where := "WHERE " + strings.Join(conditions, " AND ")
 
-	// If searching, use FTS5
 	if q.Search != "" {
 		where = fmt.Sprintf(`
 			WHERE m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)
@@ -108,14 +137,12 @@ func (db *DB) ListMessages(q *MessageQuery) ([]Message, int, error) {
 		args = append([]interface{}{q.Search}, args...)
 	}
 
-	// Count total
 	var total int
 	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM messages m %s", where)
 	if err := db.conn.QueryRow(countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting messages: %w", err)
 	}
 
-	// Fetch page
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 50
@@ -165,10 +192,11 @@ func (db *DB) ListMessages(q *MessageQuery) ([]Message, int, error) {
 	return messages, total, rows.Err()
 }
 
-// GetMessage returns a single message with full body.
+// GetMessage returns a single message with full body, decrypting if db.Decrypt is set.
 func (db *DB) GetMessage(id int64) (*Message, error) {
 	m := &Message{}
 	var msgID, inReplyTo sql.NullString
+	var rawBodyText, rawBodyHTML []byte
 
 	err := db.conn.QueryRow(`
 		SELECT m.id, m.account_id, m.folder, m.uid, m.message_id, m.in_reply_to,
@@ -181,7 +209,7 @@ func (db *DB) GetMessage(id int64) (*Message, error) {
 		WHERE m.id = ?`, id).Scan(
 		&m.ID, &m.AccountID, &m.Folder, &m.UID, &msgID, &inReplyTo,
 		&m.Subject, &m.FromName, &m.FromAddress, &m.ToList, &m.CcList, &m.BccList,
-		&m.Date, &m.Snippet, &m.BodyText, &m.BodyHTML, &m.HasAttachments, &m.Size,
+		&m.Date, &m.Snippet, &rawBodyText, &rawBodyHTML, &m.HasAttachments, &m.Size,
 		&m.IsRead, &m.IsStarred, &m.IsDeleted, &m.CreatedAt, &m.AccountColor,
 	)
 	if err == sql.ErrNoRows {
@@ -189,6 +217,24 @@ func (db *DB) GetMessage(id int64) (*Message, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("getting message: %w", err)
+	}
+
+	if db.Decrypt != nil {
+		if len(rawBodyText) > 0 {
+			dec, err := db.Decrypt(rawBodyText)
+			if err == nil {
+				m.BodyText = string(dec)
+			}
+		}
+		if len(rawBodyHTML) > 0 {
+			dec, err := db.Decrypt(rawBodyHTML)
+			if err == nil {
+				m.BodyHTML = string(dec)
+			}
+		}
+	} else {
+		m.BodyText = string(rawBodyText)
+		m.BodyHTML = string(rawBodyHTML)
 	}
 
 	if msgID.Valid {
@@ -222,10 +268,117 @@ func (db *DB) DeleteMessage(id int64, hard bool) error {
 	return err
 }
 
+// UndeleteMessage restores a soft-deleted message.
+func (db *DB) UndeleteMessage(id int64) error {
+	_, err := db.conn.Exec("UPDATE messages SET is_deleted = 0 WHERE id = ?", id)
+	return err
+}
+
 // MoveMessage moves a message to a different folder.
 func (db *DB) MoveMessage(id int64, folder string) error {
 	_, err := db.conn.Exec("UPDATE messages SET folder = ? WHERE id = ?", folder, id)
 	return err
+}
+
+// MarkAllRead marks all messages in a folder/account as read.
+func (db *DB) MarkAllRead(accountID, folder string) (int64, error) {
+	var conditions []string
+	var args []interface{}
+	conditions = append(conditions, "is_read = 0", "is_deleted = 0")
+	if accountID != "" {
+		conditions = append(conditions, "account_id = ?")
+		args = append(args, accountID)
+	}
+	if folder != "" {
+		conditions = append(conditions, "folder = ?")
+		args = append(args, folder)
+	}
+	res, err := db.conn.Exec(
+		"UPDATE messages SET is_read = 1 WHERE "+strings.Join(conditions, " AND "), args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// EmptyFolder hard-deletes all messages in a folder.
+func (db *DB) EmptyFolder(accountID, folder string) (int64, error) {
+	var args []interface{}
+	q := "DELETE FROM messages WHERE folder = ?"
+	args = append(args, folder)
+	if accountID != "" {
+		q += " AND account_id = ?"
+		args = append(args, accountID)
+	}
+	res, err := db.conn.Exec(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// BulkMarkRead marks multiple messages as read/unread.
+func (db *DB) BulkMarkRead(ids []int64, read bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := strings.Repeat("?,", len(ids))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]interface{}, 0, len(ids)+1)
+	args = append(args, read)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	_, err := db.conn.Exec(
+		fmt.Sprintf("UPDATE messages SET is_read = ? WHERE id IN (%s)", placeholders), args...)
+	return err
+}
+
+// BulkMove moves multiple messages to a folder.
+func (db *DB) BulkMove(ids []int64, folder string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := strings.Repeat("?,", len(ids))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]interface{}, 0, len(ids)+1)
+	args = append(args, folder)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	_, err := db.conn.Exec(
+		fmt.Sprintf("UPDATE messages SET folder = ? WHERE id IN (%s)", placeholders), args...)
+	return err
+}
+
+// BulkStar marks multiple messages as starred/unstarred.
+func (db *DB) BulkStar(ids []int64, starred bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := strings.Repeat("?,", len(ids))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]interface{}, 0, len(ids)+1)
+	args = append(args, starred)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	_, err := db.conn.Exec(
+		fmt.Sprintf("UPDATE messages SET is_starred = ? WHERE id IN (%s)", placeholders), args...)
+	return err
+}
+
+// GetUnreadCount returns the number of unread, non-deleted messages.
+func (db *DB) GetUnreadCount() (int, error) {
+	var count int
+	err := db.conn.QueryRow("SELECT COUNT(*) FROM messages WHERE is_read = 0 AND is_deleted = 0").Scan(&count)
+	return count, err
+}
+
+// GetStorageStats returns message count and total size.
+func (db *DB) GetStorageStats() (msgCount int, totalSize int64, err error) {
+	err = db.conn.QueryRow("SELECT COUNT(*), COALESCE(SUM(size),0) FROM messages").Scan(&msgCount, &totalSize)
+	return
 }
 
 // GetMaxUID returns the highest UID in a folder for an account.

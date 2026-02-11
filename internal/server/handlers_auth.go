@@ -6,9 +6,7 @@ import (
 	"net/http"
 )
 
-// handleAuthStatus returns whether the vault is initialized and locked.
 func (app *App) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	// Check if vault data exists in app_config
 	salt, _ := app.DB.GetConfig("vault_salt")
 
 	writeSuccess(w, map[string]interface{}{
@@ -17,7 +15,6 @@ func (app *App) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleSetup creates the initial vault password (KEK/DEK model).
 func (app *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Password string `json:"password"`
@@ -32,21 +29,18 @@ func (app *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if already initialized
 	existing, _ := app.DB.GetConfig("vault_salt")
 	if existing != "" {
 		writeError(w, http.StatusConflict, "vault already initialized")
 		return
 	}
 
-	// Setup vault: generates DEK, derives KEK from password, encrypts DEK with KEK
 	salt, encryptedDEK, err := app.Vault.Setup(req.Password)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to initialize vault")
 		return
 	}
 
-	// Persist salt and encrypted DEK to app_config
 	if err := app.DB.SetConfig("vault_salt", base64.StdEncoding.EncodeToString(salt)); err != nil {
 		app.Vault.Lock()
 		writeError(w, http.StatusInternalServerError, "failed to save vault data")
@@ -58,17 +52,19 @@ func (app *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Create session
 	token := generateSessionToken()
 	setSession(token)
+	app.resetAutoLock()
 
-	writeSuccess(w, map[string]string{
-		"token": token,
-	})
+	writeSuccess(w, map[string]string{"token": token})
 }
 
-// handleUnlock verifies the password and creates a session.
 func (app *App) handleUnlock(w http.ResponseWriter, r *http.Request) {
+	if err := checkLockout(); err != nil {
+		writeError(w, http.StatusTooManyRequests, err.Error())
+		return
+	}
+
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -77,7 +73,6 @@ func (app *App) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Load vault data from app_config
 	saltB64, err := app.DB.GetConfig("vault_salt")
 	if err != nil || saltB64 == "" {
 		writeError(w, http.StatusNotFound, "vault not initialized")
@@ -100,13 +95,14 @@ func (app *App) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Try to unlock (derives KEK from password, decrypts DEK)
 	if err := app.Vault.Unlock(req.Password, salt, encryptedDEK); err != nil {
+		recordFailedAttempt()
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
 
-	// Load all account credentials into keyring
+	resetFailedAttempts()
+
 	accounts, err := app.DB.ListAccounts()
 	if err == nil {
 		for _, acct := range accounts {
@@ -116,21 +112,64 @@ func (app *App) handleUnlock(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Create session
+	app.LoadAutoLockTimeout()
+
 	token := generateSessionToken()
 	setSession(token)
+	app.resetAutoLock()
 
-	writeSuccess(w, map[string]string{
-		"token": token,
-	})
+	writeSuccess(w, map[string]string{"token": token})
 }
 
-// handleLock locks the vault, clears credentials, closes connections, and clears the session.
 func (app *App) handleLock(w http.ResponseWriter, r *http.Request) {
+	app.stopAutoLock()
 	app.Pool.CloseAll()
 	app.Keyring.Clear()
 	app.Vault.Lock()
 	clearSession()
 
 	writeSuccess(w, map[string]string{"status": "locked"})
+}
+
+func (app *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Current string `json:"current"`
+		New     string `json:"new"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if len(req.New) < 8 {
+		writeError(w, http.StatusBadRequest, "new password must be at least 8 characters")
+		return
+	}
+
+	saltB64, _ := app.DB.GetConfig("vault_salt")
+	dekB64, _ := app.DB.GetConfig("vault_dek")
+	salt, _ := base64.StdEncoding.DecodeString(saltB64)
+	encDEK, _ := base64.StdEncoding.DecodeString(dekB64)
+
+	if !app.Vault.VerifyPassword(req.Current, salt, encDEK) {
+		writeError(w, http.StatusUnauthorized, "invalid current password")
+		return
+	}
+
+	newSalt, newEncDEK, err := app.Vault.ChangePassword(req.New)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to change password")
+		return
+	}
+
+	if err := app.DB.SetConfig("vault_salt", base64.StdEncoding.EncodeToString(newSalt)); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save vault data")
+		return
+	}
+	if err := app.DB.SetConfig("vault_dek", base64.StdEncoding.EncodeToString(newEncDEK)); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save vault data")
+		return
+	}
+
+	writeSuccess(w, map[string]string{"status": "changed"})
 }

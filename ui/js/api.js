@@ -1,59 +1,47 @@
-let sessionToken = '';
-
-export function setToken(token) { sessionToken = token; }
-export function getToken() { return sessionToken; }
-
-export async function request(method, path, body = null) {
-  const headers = { 'Content-Type': 'application/json' };
-  if (sessionToken) headers['X-Session-Token'] = sessionToken;
-
-  const opts = { method, headers };
-  if (body) opts.body = JSON.stringify(body);
-
-  const res = await fetch(path, opts);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
-}
-
-// Auth
-export const checkAuthStatus = () => request('GET', '/api/auth/status');
-export const setupVault = (password) => request('POST', '/api/auth/setup', { password });
-export const unlockVault = (password) => request('POST', '/api/auth/unlock', { password });
-export const lockVault = () => request('POST', '/api/auth/lock');
-
-// Accounts
-export const detectProvider = (email) => request('GET', `/api/accounts/detect?email=${encodeURIComponent(email)}`);
-export const createAccount = (data) => request('POST', '/api/accounts', data);
-export const listAccounts = () => request('GET', '/api/accounts');
-export const getAccount = (id) => request('GET', `/api/accounts/${id}`);
-export const updateAccount = (id, data) => request('PUT', `/api/accounts/${id}`, data);
-export const deleteAccount = (id) => request('DELETE', `/api/accounts/${id}`);
-
-// Sync
-export const syncAll = () => request('POST', '/api/sync');
-export const syncAccount = (id) => request('POST', `/api/sync/${id}`);
-
-// Messages
-export const listMessages = (params) => {
-  const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && v !== '') q.set(k, v);
-  }
-  return request('GET', `/api/mail?${q}`);
-};
-export const getMessage = (id) => request('GET', `/api/mail/${id}`);
-export const markRead = (id, read) => request('PUT', `/api/mail/${id}/read`, { read });
-export const markStar = (id, starred) => request('PUT', `/api/mail/${id}/star`, { starred });
-export const deleteMessage = (id) => request('DELETE', `/api/mail/${id}`);
-export const bulkDelete = (ids) => request('POST', '/api/mail/bulk-delete', { ids });
-export const sendMessage = (msg) => request('POST', '/api/mail/send', msg);
-
-// Attachments
-export const listAttachments = (msgId) => request('GET', `/api/mail/${msgId}/attachments`);
-export const getAttachmentURL = (id) => `/api/attachments/${id}`;
-
-// Labels
-export const listLabels = () => request('GET', '/api/labels');
-export const createLabel = (data) => request('POST', '/api/labels', data);
-export const deleteLabel = (id) => request('DELETE', `/api/labels/${id}`);
+let T='';
+export function setToken(t){T=t}
+export function getToken(){return T}
+export async function request(m,p,b=null){const h={'Content-Type':'application/json'};if(T)h['X-Session-Token']=T;const o={method:m,headers:h};if(b)o.body=JSON.stringify(b);const r=await fetch(p,o),d=await r.json();if(!r.ok)throw new Error(d.error||`HTTP ${r.status}`);return d}
+const G=p=>request('GET',p),P=(p,b)=>request('POST',p,b),U=(p,b)=>request('PUT',p,b),D=p=>request('DELETE',p);
+export const checkAuthStatus=()=>G('/api/auth/status');
+export const setupVault=p=>P('/api/auth/setup',{password:p});
+export const unlockVault=p=>P('/api/auth/unlock',{password:p});
+export const lockVault=()=>P('/api/auth/lock');
+export const changePassword=(c,n)=>U('/api/auth/password',{current:c,new:n});
+export const detectProvider=e=>G(`/api/accounts/detect?email=${encodeURIComponent(e)}`);
+export const createAccount=d=>P('/api/accounts',d);
+export const listAccounts=()=>G('/api/accounts');
+export const getAccount=i=>G(`/api/accounts/${i}`);
+export const updateAccount=(i,d)=>U(`/api/accounts/${i}`,d);
+export const deleteAccount=i=>D(`/api/accounts/${i}`);
+export const syncAll=()=>P('/api/sync');
+export const syncAccount=i=>P(`/api/sync/${i}`);
+export const startIdle=()=>P('/api/idle/start');
+export const stopIdle=()=>P('/api/idle/stop');
+export const listMessages=p=>{const q=new URLSearchParams();for(const[k,v]of Object.entries(p)){if(v!=null&&v!=='')q.set(k,v)}return G(`/api/mail?${q}`)};
+export const getMessage=i=>G(`/api/mail/${i}`);
+export const markRead=(i,r)=>U(`/api/mail/${i}/read`,{read:r});
+export const markStar=(i,s)=>U(`/api/mail/${i}/star`,{starred:s});
+export const moveMessage=(i,f)=>U(`/api/mail/${i}/move`,{folder:f});
+export const undeleteMessage=i=>U(`/api/mail/${i}/undelete`);
+export const deleteMessage=i=>D(`/api/mail/${i}`);
+export const sendMessage=m=>P('/api/mail/send',m);
+export const bulkDelete=ids=>P('/api/mail/bulk-delete',{ids});
+export const bulkRead=(ids,r)=>P('/api/mail/bulk-read',{ids,read:r});
+export const bulkMove=(ids,f)=>P('/api/mail/bulk-move',{ids,folder:f});
+export const bulkStar=(ids,s)=>P('/api/mail/bulk-star',{ids,starred:s});
+export const bulkLabels=(ids,l,a)=>P('/api/mail/bulk-labels',{ids,label_ids:l,action:a});
+export const markAllRead=(a,f)=>P('/api/mail/mark-all-read',{account_id:a,folder:f});
+export const emptyTrash=()=>P('/api/mail/empty-trash');
+export const emptySpam=()=>P('/api/mail/empty-spam');
+export const getStats=()=>G('/api/mail/stats');
+export const listAttachments=i=>G(`/api/mail/${i}/attachments`);
+export const getAttachmentURL=i=>`/api/attachments/${i}`;
+export const listLabels=()=>G('/api/labels');
+export const createLabel=d=>P('/api/labels',d);
+export const updateLabel=(i,d)=>U(`/api/labels/${i}`,d);
+export const deleteLabel=i=>D(`/api/labels/${i}`);
+export const assignLabels=(m,l)=>U(`/api/mail/${m}/labels`,{label_ids:l});
+export const removeLabelFromMessage=(m,l)=>D(`/api/mail/${m}/labels/${l}`);
+export const getConfig=k=>G(`/api/config/${k}`);
+export const setConfig=(k,v)=>U(`/api/config/${k}`,{value:v});

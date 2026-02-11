@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -18,14 +20,12 @@ var (
 	sessionExpiry time.Time
 )
 
-// generateSessionToken creates a new random session token.
 func generateSessionToken() string {
 	b := make([]byte, 32)
 	rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
-// setSession stores the current session token with a 30-minute timeout.
 func setSession(token string) {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
@@ -33,14 +33,12 @@ func setSession(token string) {
 	sessionExpiry = time.Now().Add(sessionTimeout)
 }
 
-// validateSession checks if the given token is valid and not expired.
 func validateSession(token string) bool {
 	sessionMu.RLock()
 	defer sessionMu.RUnlock()
 	return token != "" && token == sessionToken && time.Now().Before(sessionExpiry)
 }
 
-// clearSession invalidates the current session.
 func clearSession() {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
@@ -48,13 +46,94 @@ func clearSession() {
 	sessionExpiry = time.Time{}
 }
 
-// extendSession resets the session expiry on activity (30-min inactivity timeout).
 func extendSession() {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
 	if sessionToken != "" {
 		sessionExpiry = time.Now().Add(sessionTimeout)
 	}
+}
+
+// Auto-lock timer — locks vault after inactivity
+var (
+	autoLockMu      sync.Mutex
+	autoLockTimer   *time.Timer
+	autoLockTimeout = 15 * time.Minute
+)
+
+func (app *App) resetAutoLock() {
+	autoLockMu.Lock()
+	defer autoLockMu.Unlock()
+	if autoLockTimer != nil {
+		autoLockTimer.Stop()
+	}
+	timeout := autoLockTimeout
+	autoLockTimer = time.AfterFunc(timeout, func() {
+		app.Pool.CloseAll()
+		app.Keyring.Clear()
+		app.Vault.Lock()
+		clearSession()
+	})
+}
+
+func (app *App) stopAutoLock() {
+	autoLockMu.Lock()
+	defer autoLockMu.Unlock()
+	if autoLockTimer != nil {
+		autoLockTimer.Stop()
+		autoLockTimer = nil
+	}
+}
+
+// LoadAutoLockTimeout reads the configured timeout from app_config.
+func (app *App) LoadAutoLockTimeout() {
+	val, err := app.DB.GetConfig("auto_lock_minutes")
+	if err == nil && val != "" {
+		mins, err := strconv.Atoi(val)
+		if err == nil && mins > 0 {
+			autoLockMu.Lock()
+			autoLockTimeout = time.Duration(mins) * time.Minute
+			autoLockMu.Unlock()
+		}
+	}
+}
+
+// Failed password lockout
+var (
+	lockoutMu       sync.Mutex
+	failedAttempts  int
+	lockoutUntil    time.Time
+)
+
+func checkLockout() error {
+	lockoutMu.Lock()
+	defer lockoutMu.Unlock()
+	if time.Now().Before(lockoutUntil) {
+		remaining := time.Until(lockoutUntil).Seconds()
+		return fmt.Errorf("too many attempts, try again in %.0f seconds", remaining)
+	}
+	return nil
+}
+
+func recordFailedAttempt() {
+	lockoutMu.Lock()
+	defer lockoutMu.Unlock()
+	failedAttempts++
+	if failedAttempts >= 5 {
+		shift := failedAttempts - 5
+		if shift > 4 {
+			shift = 4
+		}
+		duration := time.Duration(30*(1<<shift)) * time.Second
+		lockoutUntil = time.Now().Add(duration)
+	}
+}
+
+func resetFailedAttempts() {
+	lockoutMu.Lock()
+	defer lockoutMu.Unlock()
+	failedAttempts = 0
+	lockoutUntil = time.Time{}
 }
 
 // authMiddleware validates the session token on protected routes.
@@ -72,9 +151,18 @@ func (app *App) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Extend session on activity (30-min inactivity timeout)
 		extendSession()
+		app.resetAutoLock()
 
+		next.ServeHTTP(w, r)
+	})
+}
+
+// cspMiddleware adds Content-Security-Policy header.
+func cspMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'")
 		next.ServeHTTP(w, r)
 	})
 }

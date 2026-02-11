@@ -3,41 +3,18 @@ import {getState,setState,subscribe} from '../state.js';
 import {listAccounts,listLabels} from '../api.js';
 import {navigate} from '../app.js';
 const E=s=>s?s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'):'';
-const FOLDERS=[{id:'INBOX',name:'Inbox',icon:'inbox'},{id:'Sent',name:'Sent',icon:'sent'},{id:'Drafts',name:'Drafts',icon:'drafts'},{id:'Trash',name:'Trash',icon:'trash'},{id:'Spam',name:'Spam',icon:'spam'},{id:'Archive',name:'Archive',icon:'archive'}];
-
+const FL=[{id:'INBOX',name:'Inbox',i:'inbox'},{id:'Sent',name:'Sent',i:'sent'},{id:'Drafts',name:'Drafts',i:'drafts'},{id:'Trash',name:'Trash',i:'trash'},{id:'Spam',name:'Spam',i:'spam'},{id:'Archive',name:'Archive',i:'archive'}];
+const SG=[{id:'unread',name:'Unread',i:'mail'},{id:'starred',name:'Starred',i:'star'},{id:'attachments',name:'Attachments',i:'attach'},{id:'this_week',name:'This Week',i:'calendar'}];
 export function renderSidebar(c){
-c.innerHTML=`<div class="sidebar-header"><h1>Mailo</h1><button class="btn-icon" id="sc" title="Compose">${icon.compose(18)}</button></div>
-<nav class="sidebar-nav"><div class="sidebar-accounts" id="sa"></div>
-<div class="sidebar-section" id="sf"><div class="sidebar-section-title">Folders ${icon.chevron(14)}</div><div class="sidebar-section-body" id="fl"></div></div>
-<div class="sidebar-section" id="sl"><div class="sidebar-section-title">Labels ${icon.chevron(14)}</div><div class="sidebar-section-body" id="ll"></div></div></nav>
-<div class="sidebar-footer"><div class="sidebar-item" id="ss">${icon.settings(16)} Settings</div><div class="sidebar-item" id="slk">${icon.lock(16)} Lock</div></div>`;
-c.querySelector('#sc').onclick=()=>navigate('#compose');
-c.querySelector('#ss').onclick=()=>navigate('#settings');
-c.querySelector('#slk').onclick=async()=>{const{lockVault}=await import('../api.js');try{await lockVault()}catch{}setState({locked:true,accounts:[],messages:[],activeMessage:null});navigate('#login')};
+c.innerHTML=`<div class="sidebar-header"><h1>Mailo</h1><button class="btn-icon" id="sc">${icon.compose(18)}</button></div><nav class="sidebar-nav"><div class="sidebar-accounts" id="sa"></div><div class="sidebar-section" id="sf"><div class="sidebar-section-title">Folders ${icon.chevron(14)}</div><div class="sidebar-section-body" id="fl"></div></div><div class="sidebar-section"><div class="sidebar-section-title">Smart ${icon.chevron(14)}</div><div class="sidebar-section-body" id="sg"></div></div><div class="sidebar-section" id="sl"><div class="sidebar-section-title">Labels ${icon.chevron(14)}</div><div class="sidebar-section-body" id="ll"></div></div></nav><div class="sidebar-footer"><div class="sidebar-item" id="ss">${icon.settings(16)} Settings</div><div class="sidebar-item" id="sk">${icon.lock(16)} Lock</div></div>`;
+c.querySelector('#sc').onclick=()=>navigate('#compose');c.querySelector('#ss').onclick=()=>navigate('#settings');
+c.querySelector('#sk').onclick=async()=>{const{lockVault}=await import('../api.js');try{await lockVault()}catch{}setState({locked:true,accounts:[],messages:[]});navigate('#login')};
 c.querySelectorAll('.sidebar-section-title').forEach(el=>el.onclick=()=>el.parentElement.classList.toggle('collapsed'));
-renderAccounts();renderFolders();renderLabels();
-subscribe('sidebar',()=>highlightActive());
-}
-
-export async function loadSidebarData(){
-try{const[a,l]=await Promise.all([listAccounts(),listLabels()]);setState({accounts:Array.isArray(a)?a:[],labels:Array.isArray(l)?l:[]});renderAccounts();renderLabels()}catch{}}
-
-function renderAccounts(){
-const el=document.getElementById('sa');if(!el)return;const{accounts,activeAccountId}=getState();
-if(!accounts||!accounts.length){el.innerHTML=`<div class="sidebar-item" id="aab">${icon.user(16)} Add Account</div>`;el.querySelector('#aab').onclick=()=>navigate('#settings');return}
-el.innerHTML=accounts.map(a=>`<div class="account-group"><div class="account-header ${a.id===activeAccountId?'active':''}" data-account="${a.id}">${icon.user(16)}<span class="truncate">${E(a.display_name||a.email)}</span></div></div>`).join('');
-el.querySelectorAll('.account-header').forEach(h=>h.onclick=()=>{setState({activeAccountId:h.dataset.account,activeFolder:'INBOX',activeMessageId:null,activeMessage:null});navigate('#inbox')})}
-
-function renderFolders(){
-const el=document.getElementById('fl');if(!el)return;const{activeFolder}=getState();
-el.innerHTML=FOLDERS.map(f=>`<div class="sidebar-item ${f.id===activeFolder?'active':''}" data-folder="${f.id}">${icon[f.icon](16)}<span class="truncate">${f.name}</span><span class="badge hidden" id="badge-${f.id}"></span></div>`).join('');
-el.querySelectorAll('.sidebar-item').forEach(i=>i.onclick=()=>{setState({activeFolder:i.dataset.folder,activeMessageId:null,activeMessage:null});navigate('#inbox')})}
-
-function renderLabels(){
-const el=document.getElementById('ll');if(!el)return;const{labels}=getState();
-if(!labels||!labels.length){el.innerHTML='<div class="text-sm text-muted" style="padding:4px 12px">No labels</div>';return}
-el.innerHTML=labels.map(l=>`<div class="sidebar-item" data-label="${l.id}"><span class="color-dot" style="background:${E(l.color)}"></span><span class="truncate">${E(l.name)}</span></div>`).join('')}
-
-function highlightActive(){const{activeFolder}=getState();document.querySelectorAll('#fl .sidebar-item').forEach(el=>el.classList.toggle('active',el.dataset.folder===activeFolder))}
-
-export function updateUnreadBadge(folder,count){const b=document.getElementById(`badge-${folder}`);if(!b)return;if(count>0){b.textContent=count>99?'99+':count;b.classList.remove('hidden')}else b.classList.add('hidden')}
+rA();rF();rS();rL();subscribe('sidebar',()=>hi())}
+export async function loadSidebarData(){try{const[a,l]=await Promise.all([listAccounts(),listLabels()]);setState({accounts:Array.isArray(a)?a:[],labels:Array.isArray(l)?l:[]});rA();rL()}catch{}}
+function rA(){const el=document.getElementById('sa');if(!el)return;const{accounts:ac,activeAccountId:ai}=getState();if(!ac||!ac.length){el.innerHTML=`<div class="sidebar-item" id="aab">${icon.user(16)} Add Account</div>`;el.querySelector('#aab').onclick=()=>navigate('#settings');return}el.innerHTML=ac.map(a=>`<div class="account-header ${a.id===ai?'active':''}" data-a="${a.id}">${icon.user(16)}<span class="truncate">${E(a.name||a.email)}</span></div>`).join('');el.querySelectorAll('[data-a]').forEach(h=>h.onclick=()=>{setState({activeAccountId:h.dataset.a,activeFolder:'INBOX',activeSmartGroup:null,activeLabelId:null});navigate('#inbox')})}
+function rF(){const el=document.getElementById('fl');if(!el)return;const{activeFolder:af}=getState();el.innerHTML=FL.map(f=>`<div class="sidebar-item ${f.id===af?'active':''}" data-f="${f.id}">${icon[f.i](16)} ${f.name}<span class="badge hidden" id="b-${f.id}"></span></div>`).join('');el.querySelectorAll('[data-f]').forEach(i=>i.onclick=()=>{setState({activeFolder:i.dataset.f,activeSmartGroup:null,activeLabelId:null});navigate('#inbox')})}
+function rS(){const el=document.getElementById('sg');if(!el)return;el.innerHTML=SG.map(s=>`<div class="sidebar-item" data-s="${s.id}">${icon[s.i](16)} ${s.name}</div>`).join('');el.querySelectorAll('[data-s]').forEach(i=>i.onclick=()=>{setState({activeSmartGroup:i.dataset.s,activeFolder:null,activeLabelId:null});navigate('#inbox')})}
+function rL(){const el=document.getElementById('ll');if(!el)return;const{labels:lb}=getState();if(!lb||!lb.length){el.innerHTML='<div class="text-sm text-muted" style="padding:4px 12px">No labels</div>';return}el.innerHTML=lb.map(l=>`<div class="sidebar-item" data-l="${l.id}"><span class="color-dot" style="background:${l.color}"></span>${E(l.name)}${l.count?`<span class="badge">${l.count}</span>`:''}</div>`).join('');el.querySelectorAll('[data-l]').forEach(i=>i.onclick=()=>{setState({activeLabelId:+i.dataset.l,activeFolder:null,activeSmartGroup:null});navigate('#inbox')})}
+function hi(){const{activeFolder:af,activeSmartGroup:sg,activeLabelId:li}=getState();document.querySelectorAll('#fl [data-f]').forEach(el=>el.classList.toggle('active',el.dataset.f===af));document.querySelectorAll('#sg [data-s]').forEach(el=>el.classList.toggle('active',el.dataset.s===sg));document.querySelectorAll('#ll [data-l]').forEach(el=>el.classList.toggle('active',+el.dataset.l===li))}
+export function updateUnreadBadge(f,n){const b=document.getElementById(`b-${f}`);if(!b)return;if(n>0){b.textContent=n>99?'99+':n;b.classList.remove('hidden')}else b.classList.add('hidden')}

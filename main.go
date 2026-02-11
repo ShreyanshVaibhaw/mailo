@@ -39,12 +39,49 @@ func main() {
 	keyring := crypto.NewKeyring(vault)
 	pool := mail.NewPool()
 
+	// Wire encryption/decryption functions on the DB using the vault's DEK.
+	// These functions are safe to set now — they retrieve the DEK on each call,
+	// so they work correctly after vault unlock/lock cycles.
+	db.Encrypt = func(data []byte) ([]byte, error) {
+		if len(data) == 0 {
+			return nil, nil
+		}
+		dek, err := vault.DEK()
+		if err != nil {
+			return nil, err
+		}
+		defer crypto.Wipe(dek)
+		return crypto.Encrypt(data, dek)
+	}
+	db.Decrypt = func(data []byte) ([]byte, error) {
+		if len(data) == 0 {
+			return nil, nil
+		}
+		dek, err := vault.DEK()
+		if err != nil {
+			return nil, err
+		}
+		defer crypto.Wipe(dek)
+		return crypto.Decrypt(data, dek)
+	}
+
+	// Build real-time components
+	idle := mail.NewIdleManager()
+	wsHub := server.NewWSHub()
+
+	// Wire IDLE callback to broadcast via WebSocket
+	idle.OnNew = func(accountID string) {
+		wsHub.Broadcast(server.WSEvent{Type: "new_mail", Data: map[string]string{"account_id": accountID}})
+	}
+
 	// Build the app
 	app := &server.App{
 		DB:       db,
 		Vault:    vault,
 		Keyring:  keyring,
 		Pool:     pool,
+		Idle:     idle,
+		WS:       wsHub,
 		UIAssets: uiAssets,
 		DataDir:  dataDir,
 	}
@@ -100,6 +137,7 @@ func main() {
 
 	// Graceful shutdown
 	log.Println("Shutting down...")
+	idle.StopAll()
 	pool.CloseAll()
 	keyring.Clear()
 	vault.Lock()

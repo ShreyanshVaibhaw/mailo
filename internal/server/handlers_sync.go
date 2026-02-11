@@ -39,6 +39,12 @@ func (app *App) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 	if results == nil {
 		results = []map[string]interface{}{}
 	}
+
+	// Broadcast sync complete via WebSocket
+	if app.WS != nil {
+		app.WS.Broadcast(WSEvent{Type: "sync_complete", Data: results})
+	}
+
 	writeSuccess(w, map[string]interface{}{"results": results})
 }
 
@@ -47,6 +53,11 @@ func (app *App) handleSyncAccount(w http.ResponseWriter, r *http.Request) {
 
 	result, err := app.syncAccount(id)
 	if err != nil {
+		if app.WS != nil {
+			app.WS.Broadcast(WSEvent{Type: "sync_error", Data: map[string]string{
+				"account_id": id, "error": err.Error(),
+			}})
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -65,7 +76,6 @@ func (app *App) syncAccount(accountID string) (*mail.SyncResult, error) {
 		return nil, fmt.Errorf("no credentials: %w", err)
 	}
 
-	// Get existing connection or create new one
 	client := app.Pool.Get(accountID)
 	if client == nil {
 		client, err = mail.ConnectIMAP(acct.IMAPHost, acct.IMAPPort, cred.Username, cred.Password)
@@ -81,9 +91,45 @@ func (app *App) syncAccount(accountID string) (*mail.SyncResult, error) {
 		return nil, err
 	}
 
-	// Return connection to pool
 	app.Pool.Put(accountID, client)
 	app.DB.UpdateAccountSyncTime(accountID)
 
 	return result, nil
+}
+
+// handleStartIdle starts IMAP IDLE watchers for all enabled accounts.
+func (app *App) handleStartIdle(w http.ResponseWriter, r *http.Request) {
+	if app.Idle == nil {
+		writeError(w, http.StatusInternalServerError, "IDLE not available")
+		return
+	}
+
+	accounts, err := app.DB.ListAccounts()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list accounts")
+		return
+	}
+
+	started := 0
+	for _, acct := range accounts {
+		if !acct.Enabled {
+			continue
+		}
+		cred, err := app.Keyring.Retrieve(acct.ID)
+		if err != nil {
+			continue
+		}
+		app.Idle.Watch(acct.ID, &acct, cred.Username, cred.Password)
+		started++
+	}
+
+	writeSuccess(w, map[string]int{"started": started})
+}
+
+// handleStopIdle stops all IMAP IDLE watchers.
+func (app *App) handleStopIdle(w http.ResponseWriter, r *http.Request) {
+	if app.Idle != nil {
+		app.Idle.StopAll()
+	}
+	writeSuccess(w, map[string]string{"status": "stopped"})
 }

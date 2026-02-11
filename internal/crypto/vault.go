@@ -180,9 +180,12 @@ func (v *Vault) VerifyPassword(password string, salt, encryptedDEK []byte) bool 
 	return match
 }
 
-// wipe zeroes out a byte slice.
-func wipe(b []byte) {
+// Wipe zeroes out a byte slice. Exported for use by other packages.
+func Wipe(b []byte) {
 	for i := range b {
 		b[i] = 0
 	}
 }
+
+// wipe is an internal alias for backwards compatibility.
+func wipe(b []byte) { Wipe(b) }

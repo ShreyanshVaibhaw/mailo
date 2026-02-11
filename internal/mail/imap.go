@@ -221,7 +221,7 @@ func syncFolder(client *imapclient.Client, accountID, folder string, db *store.D
 			continue // duplicate, INSERT OR IGNORE
 		}
 
-		// Save attachments to disk
+		// Save attachments to disk (encrypted if available)
 		for _, att := range parsed.Attachments {
 			a := &store.Attachment{
 				MessageID:   msgID,
@@ -237,10 +237,20 @@ func syncFolder(client *imapclient.Client, accountID, folder string, db *store.D
 				continue
 			}
 
+			data := att.Data
+			if db.Encrypt != nil {
+				enc, err := db.Encrypt(data)
+				if err != nil {
+					log.Printf("Error encrypting attachment %d: %v", attID, err)
+				} else {
+					data = enc
+				}
+			}
+
 			attDir := filepath.Join(dataDir, "attachments")
 			os.MkdirAll(attDir, 0700)
 			attPath := filepath.Join(attDir, fmt.Sprintf("%d", attID))
-			if err := os.WriteFile(attPath, att.Data, 0600); err != nil {
+			if err := os.WriteFile(attPath, data, 0600); err != nil {
 				log.Printf("Error saving attachment %d to disk: %v", attID, err)
 			}
 		}
